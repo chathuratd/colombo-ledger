@@ -69,6 +69,7 @@ export async function readLocalLedger(): Promise<LocalLedger | null> {
         goals,
         people: [],
         investments: [],
+        investmentValues: [],
       },
       currency: currency && currency in CURRENCIES ? (currency as CurrencyCode) : DEFAULT_CURRENCY,
     };

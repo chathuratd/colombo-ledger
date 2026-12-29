@@ -15,10 +15,10 @@ import {
   type Investment,
   type TradeType,
 } from '../types';
-import { formatDateWithYear, formatShortDate } from '../lib/dates';
-import { depositInfo, formatRateBps, maturityText } from '../lib/fixedDeposits';
+import { formatDateWithYear } from '../lib/dates';
+import { depositInfo, maturityText } from '../lib/fixedDeposits';
 import type { Holding } from '../lib/investments';
-import { describeUnits, tradeLabels } from '../lib/investmentText';
+import { tradeLabels } from '../lib/investmentText';
 import { formatMinor } from '../lib/money';
 import { GainText, InvestmentBadge } from './InvestmentParts';
 import { RowActions, type RowAction } from './RowActions';
@@ -30,42 +30,30 @@ export interface InvestmentHandlers {
   onAddIncome: (investment: Investment) => void;
   onUpdatePrices: (holdings: Holding[]) => void;
   onEndDeposit: (holding: Holding) => void;
-  /** Opens a deposit's details, or History with only this investment's entries. */
+  /** Opens its details. */
   onOpenInvestment: (holding: Holding) => void;
 }
 
 const line = 'block text-[13px] text-ink-muted leading-snug';
 
-/** When a deposit matures or pays next, and what it has earned. Totals never include the estimate. */
-function DepositLines({ holding, currency }: { holding: Holding; currency: CurrencyCode }) {
+/** When a deposit matures, or the interest that is waiting. */
+function DepositLine({ holding }: { holding: Holding }) {
   const info = depositInfo(holding);
-  const isInterestDue = info.next?.kind === 'interest' && info.next.isDue;
+  if (info.next?.kind === 'interest' && info.next.isDue) {
+    return (
+      <span className={`${line} !text-warning font-medium`}>
+        Interest from {formatDateWithYear(info.next.date)} to confirm
+      </span>
+    );
+  }
   const needsYou = info.phase === 'soon' || info.phase === 'matured';
   const maturity = maturityText(info);
-  const soFar = info.interestSoFar?.netMinor ?? 0;
-  return (
-    <>
-      {isInterestDue ? (
-        <span className={`${line} !text-warning font-medium`}>
-          Interest from {formatDateWithYear(info.next!.date)} to confirm
-        </span>
-      ) : (
-        maturity && (
-          <span className={`${line} ${needsYou ? '!text-warning font-medium' : ''}`}>{maturity}</span>
-        )
-      )}
-      {soFar > 0 && (
-        <span className={line}>
-          About{' '}
-          <span className="tabular-nums">{formatMinor(soFar, currency, { hideCurrency: true })}</span>{' '}
-          interest so far
-        </span>
-      )}
-    </>
-  );
+  return maturity ? (
+    <span className={`${line} ${needsYou ? '!text-warning font-medium' : ''}`}>{maturity}</span>
+  ) : null;
 }
 
-/** One investment in a list, with what it is worth and what can be done with it. */
+/** One investment in a list: what it is worth. Everything else is a tap away, in its details. */
 export function InvestmentRow({
   holding,
   institutionName,
@@ -83,12 +71,8 @@ export function InvestmentRow({
   const { investment, held } = holding;
   const isDeposit = investment.kind === 'fixed_deposit';
   const labels = tradeLabels(investment.kind);
-  const units = describeUnits(holding, currency);
   // A deposit usually makes its money as interest paid out, not as a gain.
   const madeMinor = holding.realizedMinor + holding.incomeMinor;
-  const plain = (minor: number) => (
-    <span className="tabular-nums">{formatMinor(minor, currency, { hideCurrency: true })}</span>
-  );
 
   const actions: RowAction[] = [];
   if (isDeposit && held && canTrade) {
@@ -154,30 +138,16 @@ export function InvestmentRow({
             <GainText gainMinor={holding.gainMinor} costMinor={holding.costMinor} currency={currency} />
           )}
           <span className={line}>
-            {[
-              INVESTMENT_KIND_LABELS[investment.kind],
-              institutionName,
-              investment.interestRateBps !== undefined && formatRateBps(investment.interestRateBps),
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-            {units && (
-              <>
-                {' · '}
-                <span className="tabular-nums">{units}</span>
-              </>
-            )}
+            {[INVESTMENT_KIND_LABELS[investment.kind], institutionName].filter(Boolean).join(' · ')}
           </span>
-          {held && isDeposit && <DepositLines holding={holding} currency={currency} />}
-          {held && !isDeposit && (
+          {held && isDeposit && <DepositLine holding={holding} />}
+          {!held && madeMinor !== 0 && (
             <span className={line}>
-              Put in {plain(holding.costMinor)}
-              {holding.valuedOn &&
-                ` · ${tracksUnits(investment.kind) ? 'price' : 'value'} from ${formatShortDate(holding.valuedOn)}`}
+              Made{' '}
+              <span className="tabular-nums">{formatMinor(madeMinor, currency, { hideCurrency: true })}</span>{' '}
+              in total
             </span>
           )}
-          {!held && madeMinor !== 0 && <span className={line}>Made {plain(madeMinor)} in total</span>}
-          {investment.note && <span className={`${line} break-words`}>{investment.note}</span>}
           {holding.oversold && (
             <span className="mt-1 flex items-start gap-1.5 text-[13px] font-medium text-warning leading-snug">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />

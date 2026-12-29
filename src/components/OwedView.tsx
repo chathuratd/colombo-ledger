@@ -50,7 +50,7 @@ export function OwedView({
   onEditPerson,
   onDeletePerson,
   onSettle,
-  onViewPerson,
+  onOpenPerson,
 }: {
   summary: OwedSummary;
   currency: CurrencyCode;
@@ -61,7 +61,8 @@ export function OwedView({
   onEditPerson: (person: Person) => void;
   onDeletePerson: (person: Person) => void;
   onSettle: (person: Person, balanceMinor: number) => void;
-  onViewPerson: (personId: string) => void;
+  /** Opens what is open with someone, and their entries. */
+  onOpenPerson: (person: Person) => void;
 }) {
   if (summary.open.length + summary.settled.length === 0) {
     return (
@@ -113,7 +114,7 @@ export function OwedView({
       <li key={person.id} className="flex items-center pr-1">
         <button
           type="button"
-          onClick={() => (row.entryCount > 0 ? onViewPerson(person.id) : onEditPerson(person))}
+          onClick={() => onOpenPerson(person)}
           className="flex-1 min-w-0 pl-4 pr-2 py-3.5 flex items-center gap-3 text-left hover:bg-subtle/60 active:bg-subtle transition-colors"
         >
           <span className="min-w-0 flex-1">
@@ -121,11 +122,6 @@ export function OwedView({
               {person.name}
             </span>
             <span className="block text-[13px] text-ink-muted leading-snug">{entryText(row)}</span>
-            {person.note && (
-              <span className="block text-[13px] text-ink-muted leading-snug break-words">
-                {person.note}
-              </span>
-            )}
           </span>
           {balanceMinor === 0 ? (
             <span className="shrink-0 text-[13px] text-ink-muted">Even</span>

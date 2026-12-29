@@ -22,6 +22,7 @@ import type {
   Transaction,
 } from '../types';
 import { formatMonthLabel, formatShortDate, toLocalIsoDate } from '../lib/dates';
+import type { Holding } from '../lib/investments';
 import { formatMinor } from '../lib/money';
 import type { PlanTab } from '../lib/navigation';
 import type { OwedSummary } from '../lib/owed';
@@ -40,11 +41,9 @@ import {
   BudgetSheet,
   GoalFundsSheet,
   GoalSheet,
-  PersonSheet,
   RecurringSheet,
   type BudgetPayload,
   type GoalPayload,
-  type PersonPayload,
   type RecurringPayload,
 } from './PlanSheets';
 import { RowActions } from './RowActions';
@@ -73,11 +72,22 @@ const summaryFigure =
 const rowButton =
   'flex-1 min-w-0 pl-4 pr-2 py-3.5 text-left hover:bg-subtle/60 active:bg-subtle transition-colors';
 
+/** What a goal that follows something is kept in, or why it can't follow it any more. */
+function goalPlace(goal: SavingsGoal, accounts: Account[], holdings: Holding[]): { text: string; isGone: boolean } | null {
+  if (!goal.followsBalance) return null;
+  if (!goal.investmentId) {
+    return { text: `Everything in ${accounts.find((a) => a.id === goal.accountId)?.name ?? 'its account'}`, isGone: false };
+  }
+  const holding = holdings.find((h) => h.investment.id === goal.investmentId);
+  return holding
+    ? { text: `Everything in ${holding.investment.name}`, isGone: false }
+    : { text: 'You no longer hold the investment it was kept in. Edit the goal and choose where the savings are now.', isGone: true };
+}
+
 type PlanSheet =
   | { kind: 'budget'; budget?: Budget }
   | { kind: 'recurring'; rule?: RecurringRule }
   | { kind: 'goal'; goal?: SavingsGoal }
-  | { kind: 'person'; person?: Person }
   | { kind: 'funds'; goal: SavingsGoal };
 
 function goalPace(row: GoalProgress, currency: CurrencyCode): string {
@@ -94,12 +104,13 @@ export function PlanView({
   tab,
   onTabChange,
   accounts,
+  balances,
+  holdings,
   categories,
   transactions,
   budgets,
   recurring,
   goals,
-  people,
   owed,
   currency,
   selectedMonth,
@@ -116,22 +127,25 @@ export function PlanView({
   onSaveGoal,
   onAdjustGoalSaved,
   onDeleteGoal,
-  onSavePerson,
+  onAddPerson,
+  onEditPerson,
   onDeletePerson,
   onAddOwedEntry,
   onSettle,
-  onViewPerson,
+  onOpenPerson,
   onFilterByCategory,
 }: {
   tab: PlanTab;
   onTabChange: (tab: PlanTab) => void;
   accounts: Account[];
+  balances: Record<string, number>;
+  /** Investments held now. */
+  holdings: Holding[];
   categories: Category[];
   transactions: Transaction[];
   budgets: Budget[];
   recurring: RecurringRule[];
   goals: SavingsGoal[];
-  people: Person[];
   owed: OwedSummary;
   currency: CurrencyCode;
   selectedMonth: string;
@@ -152,11 +166,12 @@ export function PlanView({
   onSaveGoal: (payload: GoalPayload) => Promise<boolean>;
   onAdjustGoalSaved: (goal: SavingsGoal, deltaMinor: number) => Promise<boolean>;
   onDeleteGoal: (goal: SavingsGoal) => Promise<void>;
-  onSavePerson: (payload: PersonPayload) => Promise<boolean>;
+  onAddPerson: () => void;
+  onEditPerson: (person: Person) => void;
   onDeletePerson: (person: Person) => void;
   onAddOwedEntry: () => void;
   onSettle: (person: Person, balanceMinor: number) => void;
-  onViewPerson: (personId: string) => void;
+  onOpenPerson: (person: Person) => void;
   onFilterByCategory: (categoryId: string, month: string) => void;
 }) {
   // The sheet stays mounted while it animates out; a new id resets its form on each open.
@@ -552,11 +567,11 @@ export function PlanView({
           currency={currency}
           canAddEntry={activeAccounts.length > 0}
           onAddEntry={onAddOwedEntry}
-          onAddPerson={() => openSheet({ kind: 'person' })}
-          onEditPerson={(person) => openSheet({ kind: 'person', person })}
+          onAddPerson={onAddPerson}
+          onEditPerson={onEditPerson}
           onDeletePerson={onDeletePerson}
           onSettle={onSettle}
-          onViewPerson={onViewPerson}
+          onOpenPerson={onOpenPerson}
         />
       )}
 
@@ -598,13 +613,18 @@ export function PlanView({
               }
             />
             <ul className="space-y-3">
-              {goalRows.map((row) => (
+              {goalRows.map((row) => {
+                const place = goalPlace(row.goal, accounts, holdings);
+                return (
                 <li key={row.goal.id} className={`${card} p-4 sm:p-5 space-y-3`}>
                   <div className="flex items-start justify-between gap-2 -mt-1.5 -mr-2.5">
                     <div className="min-w-0 pt-2.5">
                       <h3 className="text-base font-semibold text-ink leading-snug">{row.goal.name}</h3>
                       {row.goal.note && (
                         <p className="text-[13px] text-ink-muted leading-snug">{row.goal.note}</p>
+                      )}
+                      {place && !place.isGone && (
+                        <p className="text-[13px] text-ink-muted leading-snug break-words">{place.text}</p>
                       )}
                     </div>
                     <RowActions
@@ -648,17 +668,26 @@ export function PlanView({
                   </div>
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <p className="text-[13px] text-ink-muted leading-snug text-pretty">{goalPace(row, currency)}</p>
-                    <button
-                      type="button"
-                      onClick={() => openSheet({ kind: 'funds', goal: row.goal })}
-                      aria-label={`Add or withdraw money, ${row.goal.name}`}
-                      className={btnSecondary}
-                    >
-                      Add or withdraw
-                    </button>
+                    {!place && (
+                      <button
+                        type="button"
+                        onClick={() => openSheet({ kind: 'funds', goal: row.goal })}
+                        aria-label={`Add or withdraw money, ${row.goal.name}`}
+                        className={btnSecondary}
+                      >
+                        Add or withdraw
+                      </button>
+                    )}
                   </div>
+                  {place?.isGone && (
+                    <p className="flex items-start gap-1.5 text-[13px] font-medium text-warning leading-snug">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                      {place.text}
+                    </p>
+                  )}
                 </li>
-              ))}
+                );
+              })}
             </ul>
           </section>
         </>
@@ -690,17 +719,11 @@ export function PlanView({
           key={sheet!.id}
           {...sheetProps}
           goal={target.goal}
+          goals={goals}
           accounts={activeAccounts}
+          balances={balances}
+          holdings={holdings}
           onSave={onSaveGoal}
-        />
-      )}
-      {target?.kind === 'person' && (
-        <PersonSheet
-          key={sheet!.id}
-          {...sheetProps}
-          person={target.person}
-          people={people}
-          onSave={onSavePerson}
         />
       )}
       {target?.kind === 'funds' && (

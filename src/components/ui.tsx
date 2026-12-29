@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, type LucideIcon } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, ChevronRight, type LucideIcon } from 'lucide-react';
 import { useId, type ReactNode } from 'react';
 import { formatMonthLabel, shiftMonthKey, toMonthKey } from '../lib/dates';
 
@@ -225,12 +225,15 @@ export interface FieldControlProps {
 export function Field({
   label,
   hint,
+  warning,
   error,
   className = '',
   children,
 }: {
   label: ReactNode;
   hint?: ReactNode;
+  /** Something to check that doesn't stop anyone from saving. */
+  warning?: string;
   error?: string;
   className?: string;
   children: (control: FieldControlProps) => ReactNode;
@@ -238,7 +241,9 @@ export function Field({
   const id = useId();
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
-  const describedBy = [error && errorId, hint && hintId].filter(Boolean).join(' ') || undefined;
+  const warningId = `${id}-warning`;
+  const describedBy =
+    [error && errorId, warning && warningId, hint && hintId].filter(Boolean).join(' ') || undefined;
   return (
     <div className={`space-y-1.5 min-w-0 ${className}`}>
       <label htmlFor={id} className="block text-[13px] font-semibold text-ink-secondary">
@@ -253,6 +258,16 @@ export function Field({
         }`,
       })}
       {error && <FieldError id={errorId}>{error}</FieldError>}
+      {warning && (
+        <p
+          id={warningId}
+          role="status"
+          className="flex items-start gap-1.5 text-[13px] font-medium text-expense leading-snug"
+        >
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+          <span className="min-w-0 break-words">{warning}</span>
+        </p>
+      )}
       {hint && (
         <p id={hintId} className="text-[13px] text-ink-muted leading-snug">
           {hint}

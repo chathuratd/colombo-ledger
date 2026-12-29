@@ -83,6 +83,8 @@ Create the tables in **one** of these ways:
      deposit.
   5. `20261230160000_deposit_interest_and_shared_institutions.sql` adds tax on interest and confirming it,
      and keeps every bank and company in one list.
+  6. `20261231090000_worth_over_time_and_following_goals.sql` keeps the prices you enter over time, and lets
+     a goal follow an account or an investment.
 - **With the Supabase CLI**, which reads `SUPABASE_DB_PASSWORD` from your terminal's environment:
 
   ```
@@ -108,7 +110,12 @@ rest). Units and unit prices are kept with four decimals, as whole numbers in `b
 - **Buying and selling:** moves money between an account and an investment, and isn't counted as
   spending or income. Dividends and interest are income.
 - **Prices:** you enter them yourself. Nothing is looked up online.
+- **Average price:** everything paid for the units you still hold, divided by those units. Each purchase
+  changes it, and selling doesn't.
 - **Gain:** what it's worth now, less the average cost of what you still hold.
+- **Total worth:** Reports adds accounts and investments together at the end of each month. It uses the
+  latest price known by then: the ones you entered, and the ones you paid. Months before the first known
+  price use that one.
 
 ## Fixed deposits
 
@@ -121,6 +128,17 @@ at maturity, or added or paid out every month, quarter or year.
   the interest in the deposit or pays it into an account. Closing pays everything into an account.
 - Each confirmation is saved in one step by `save_deposit_step`, which refuses if the deposit has already
   moved on, so the same interest can't be recorded twice.
+
+## Goals
+
+A goal's saved amount is either typed in, or follows an account or an investment and then always matches
+what is in it. Nothing else can be kept in an account that a goal follows, so money isn't counted twice.
+
+## Low balances
+
+Spending, moving or investing more than an account has shows a warning, also in voice entry. It never stops
+you from saving, because an entry may be older than the money that came in. Cards don't get one, because
+their limit isn't known.
 
 ## Banks and companies
 
@@ -145,6 +163,9 @@ minutes, because web hosts limit the size of uploads.
 
 It also takes investments: what you already hold, what you bought or sold, dividends and interest, and
 today's price or value. The app does the sums itself, so Gemini never works out an amount.
+
+A fixed deposit can be said in one sentence, with its bank, rate, tax and term, and so can a new account
+with its bank. Banks that aren't in the list yet are marked as new, and added when you approve.
 
 ## Checks
 

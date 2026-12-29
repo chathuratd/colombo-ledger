@@ -92,6 +92,15 @@ export function addTerm(startIso: string, { value, unit }: Term): string {
   return toLocalIsoDate(new Date(year, months, Math.min(day, lastDay)));
 }
 
+/** The day a term that ends on `endIso` began, or an empty string when no day fits exactly. */
+export function termStart(endIso: string, { value, unit }: Term): string {
+  if (!isCalendarDate(endIso) || !Number.isInteger(value) || value < 1) return '';
+  if (unit === 'days') return shiftIsoDate(endIso, -value);
+  const [year, month, day] = endIso.split('-').map(Number);
+  const start = toLocalIsoDate(new Date(year, month - 1 - (unit === 'years' ? value * 12 : value), day));
+  return addTerm(start, { value, unit }) === endIso ? start : '';
+}
+
 /** The term between two days: the current one while it still fits, else whole months, else days. */
 export function termBetween(startIso: string, endIso: string, current?: Term): Term | undefined {
   if (!isCalendarDate(startIso) || !isCalendarDate(endIso) || endIso <= startIso) return undefined;
@@ -410,7 +419,13 @@ export function confirmClosing(
   categoryId: string | undefined,
 ): DepositChange {
   return {
-    investment: { ...investment, gainMinor: 0, interestPaidTo: payment.date },
+    investment: {
+      ...investment,
+      gainMinor: 0,
+      // What it kept until today still counts for the months before.
+      valuedOn: investment.gainMinor === 0 ? investment.valuedOn : payment.date,
+      interestPaidTo: payment.date,
+    },
     entries: [
       {
         type: 'sell',

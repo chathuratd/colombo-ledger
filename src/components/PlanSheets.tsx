@@ -21,11 +21,14 @@ import {
   shiftMonthKey,
   toLocalIsoDate,
 } from '../lib/dates';
+import type { Holding } from '../lib/investments';
+import { lowBalanceText, type BalanceFor } from '../lib/lowBalance';
 import { formatMinor, minorToInputString, parseMoneyToMinor } from '../lib/money';
 import {
   budgetsInForce,
   classifyRecurringStatus,
   dueDayOf,
+  goalPlaceProblem,
   nextBudgetChange,
   nextDueDateAfter,
 } from '../lib/planning';
@@ -73,6 +76,8 @@ export interface GoalPayload {
   savedMinor: number;
   targetDate?: string;
   accountId?: string;
+  investmentId?: string;
+  followsBalance: boolean;
   note?: string;
 }
 
@@ -525,11 +530,18 @@ export function GoalSheet({
   currency,
   errorMessage,
   goal,
+  goals,
   accounts,
+  balances,
+  holdings,
   onSave,
 }: PlanSheetProps & {
   goal?: SavingsGoal;
+  goals: SavingsGoal[];
   accounts: Account[];
+  balances: Record<string, number>;
+  /** Investments a goal can be kept in. */
+  holdings: Holding[];
   onSave: (payload: GoalPayload) => Promise<boolean>;
 }) {
   const [initial] = useState(() => ({
@@ -537,25 +549,44 @@ export function GoalSheet({
     targetInput: goal ? minorToInputString(goal.targetMinor, currency) : '',
     savedInput: goal ? minorToInputString(goal.savedMinor, currency) : '',
     targetDate: goal?.targetDate ?? '',
-    accountId: goal?.accountId ?? '',
+    /** An account's id, or an investment's with "inv " in front. */
+    place: goal?.investmentId ? `inv ${goal.investmentId}` : (goal?.accountId ?? ''),
+    countsAll: Boolean(goal?.accountId && goal.followsBalance),
     note: goal?.note ?? '',
   }));
   const [form, setForm] = useState(initial);
-  const [errors, setErrors] = useState<Partial<Record<'name' | 'target' | 'saved', string>>>({});
+  const [errors, setErrors] = useState<
+    Partial<Record<'name' | 'target' | 'saved' | 'place', string>>
+  >({});
   const [saving, setSaving] = useState(false);
+
+  const account = accounts.find((a) => a.id === form.place);
+  const holding = holdings.find((h) => `inv ${h.investment.id}` === form.place);
+  // An investment can't be split between goals, so a goal kept in one always follows it.
+  const follows = Boolean(holding || (account && form.countsAll));
+  const followedMinor = holding?.valueMinor ?? Math.max(0, balances[form.place] ?? 0);
 
   async function submit() {
     const name = form.name.trim();
     const target = parseMoneyToMinor(form.targetInput, currency, POSITIVE);
-    const saved = parseMoneyToMinor(form.savedInput.trim() || '0', currency, {
-      allowNegative: false,
-      allowZero: true,
-    });
-    if (!name || !target.ok || !saved.ok) {
+    const saved = follows
+      ? { ok: true as const, minor: followedMinor }
+      : parseMoneyToMinor(form.savedInput.trim() || '0', currency, {
+          allowNegative: false,
+          allowZero: true,
+        });
+    const place = {
+      accountId: account?.id,
+      investmentId: holding?.investment.id,
+      followsBalance: follows,
+    };
+    const placeProblem = goalPlaceProblem(goals, { id: goal?.id, ...place });
+    if (!name || !target.ok || !saved.ok || placeProblem) {
       setErrors({
         name: name ? undefined : 'Enter a name for this goal.',
         target: target.ok ? undefined : target.error,
         saved: saved.ok ? undefined : saved.error,
+        place: placeProblem || undefined,
       });
       return;
     }
@@ -566,7 +597,7 @@ export function GoalSheet({
       targetMinor: target.minor,
       savedMinor: saved.minor,
       targetDate: form.targetDate || undefined,
-      accountId: form.accountId || undefined,
+      ...place,
       note: form.note.trim() || undefined,
     });
     setSaving(false);
@@ -625,7 +656,8 @@ export function GoalSheet({
               type="text"
               inputMode="decimal"
               autoComplete="off"
-              value={form.savedInput}
+              disabled={follows}
+              value={follows ? minorToInputString(followedMinor, currency) : form.savedInput}
               onChange={(e) => {
                 setForm({ ...form, savedInput: e.target.value });
                 setErrors({ ...errors, saved: undefined });
@@ -638,23 +670,60 @@ export function GoalSheet({
       </div>
       <Field
         label="Kept in"
-        hint="Savings in one of your accounts are left out of “safe to spend”."
+        error={errors.place}
+        hint={
+          follows
+            ? `The goal always matches ${
+                holding ? `what ${holding.investment.name} is worth` : `the balance of ${account!.name}`
+              }, so there’s nothing to update.`
+            : 'Savings in one of your accounts are left out of “safe to spend”.'
+        }
       >
         {(control) => (
           <select
             {...control}
-            value={form.accountId}
-            onChange={(e) => setForm({ ...form, accountId: e.target.value })}
+            value={form.place}
+            onChange={(e) => {
+              setForm({ ...form, place: e.target.value });
+              setErrors({ ...errors, place: undefined, saved: undefined });
+            }}
           >
-            <option value="">Not in these accounts</option>
-            {accounts.map((acc) => (
-              <option key={acc.id} value={acc.id}>
-                {acc.name}
-              </option>
-            ))}
+            <option value="">Somewhere else</option>
+            {accounts.length > 0 && (
+              <optgroup label="Accounts">
+                {accounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {holdings.length > 0 && (
+              <optgroup label="Investments">
+                {holdings.map(({ investment }) => (
+                  <option key={investment.id} value={`inv ${investment.id}`}>
+                    {investment.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         )}
       </Field>
+      {account && (
+        <label className="-mt-2 min-h-12 flex items-center gap-3 text-[15px] text-ink cursor-pointer">
+          <input
+            type="checkbox"
+            checked={form.countsAll}
+            onChange={(e) => {
+              setForm({ ...form, countsAll: e.target.checked });
+              setErrors({ ...errors, place: undefined, saved: undefined });
+            }}
+            className="size-5 shrink-0 accent-accent"
+          />
+          Count everything in this account
+        </label>
+      )}
       <Field
         label="Target date (optional)"
         hint="With a date, the plan shows how much to save each month."
@@ -783,10 +852,12 @@ export function RecordBillSheet({
   errorMessage,
   rule,
   accounts,
+  balanceFor,
   onRecord,
 }: PlanSheetProps & {
   rule: RecurringRule;
   accounts: Account[];
+  balanceFor: BalanceFor;
   onRecord: (rule: RecurringRule, record: BillRecord) => Promise<boolean>;
 }) {
   const [initial] = useState(() => ({
@@ -800,6 +871,15 @@ export function RecordBillSheet({
   const toAccount = accounts.find((a) => a.id === rule.toAccountId);
   const parsedAmount = parseMoneyToMinor(form.amountInput, currency, POSITIVE);
   const isDifferent = parsedAmount.ok && parsedAmount.minor !== rule.amountMinor;
+  const lowBalance =
+    rule.type !== 'income' && parsedAmount.ok
+      ? lowBalanceText(
+          accounts.find((a) => a.id === form.accountId),
+          balanceFor(form.accountId, form.date),
+          parsedAmount.minor,
+          currency,
+        )
+      : '';
 
   async function submit() {
     const next: typeof errors = {};
@@ -841,6 +921,7 @@ export function RecordBillSheet({
       <Field
         label={`Amount (${CURRENCIES[currency].code})`}
         error={errors.amount}
+        warning={lowBalance}
         hint={
           isDifferent
             ? `Only for this time. It’s planned at ${formatMinor(rule.amountMinor, currency)}.`
@@ -860,7 +941,7 @@ export function RecordBillSheet({
               setErrors((prev) => ({ ...prev, amount: undefined }));
             }}
             placeholder={amountPlaceholder(currency)}
-            className={`${className} tabular-amount !min-h-14 !text-2xl font-medium`}
+            className={`${className} tabular-amount !min-h-14 !text-2xl font-medium ${lowBalance ? '!text-expense' : ''}`}
           />
         )}
       </Field>

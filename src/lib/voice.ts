@@ -7,6 +7,7 @@ import {
   type Account,
   type Category,
   type CurrencyCode,
+  type Institution,
   type Investment,
   type InvestmentKind,
   type Person,
@@ -16,6 +17,8 @@ import {
 import { isCalendarDate, toLocalIsoDate } from './dates';
 import { describeOpening, priceDateProblem } from './investmentText';
 import { findInvestmentByName, type Holding } from './investments';
+import { accountDirection } from './ledger';
+import { lowBalanceText, type BalanceFor } from './lowBalance';
 import { minorToInputString, parseMoneyToMinor } from './money';
 import {
   fillTrade,
@@ -28,10 +31,23 @@ import {
   scaledToInputString,
   type TradeField,
 } from './units';
+import {
+  asksForTerms,
+  checkTerms,
+  followDays,
+  nameDeposit,
+  NO_DETAILS,
+  readAccount,
+  readInstitution,
+  readTerms,
+  saysTerms,
+  type DepositTerms,
+  type VoiceDetails,
+} from './voiceDetails';
 
 /** Two things that can be said about an investment without any money moving. */
 export type VoiceInvestmentUpdate = 'opening' | 'price';
-export type VoiceDraftType = TransactionType | VoiceInvestmentUpdate;
+export type VoiceDraftType = TransactionType | VoiceInvestmentUpdate | 'account';
 
 export const VOICE_TYPE_LABELS: Record<VoiceDraftType, string> = {
   ...TRANSACTION_TYPE_LABELS,
@@ -39,10 +55,15 @@ export const VOICE_TYPE_LABELS: Record<VoiceDraftType, string> = {
   sell: 'Sell investment',
   opening: 'Opening balance',
   price: 'New price or value',
+  account: 'New account',
 };
 
 export const isInvestmentUpdate = (type: VoiceDraftType): type is VoiceInvestmentUpdate =>
   type === 'opening' || type === 'price';
+
+/** Whether it becomes an entry in the ledger, taken from or added to an account. */
+export const isEntryDraft = (type: VoiceDraftType): type is TransactionType =>
+  !isInvestmentUpdate(type) && type !== 'account';
 
 /** Everything that needs an investment. Income may have one too. */
 export const isInvestmentDraft = (type: VoiceDraftType) =>
@@ -60,10 +81,12 @@ export type VoiceUncertainField =
   | 'person'
   | 'investment'
   | 'units'
+  | 'bank'
+  | 'terms'
   | 'date'
   | 'type';
 
-export interface VoiceDraftItem {
+export interface VoiceDraftItem extends VoiceDetails {
   id: string;
   type: VoiceDraftType;
   /** Empty string when missing — NEVER invent an amount. */
@@ -107,6 +130,16 @@ export interface RawServerVoiceItem {
   investmentKind?: unknown;
   units?: unknown;
   unitPrice?: unknown;
+  institutionName?: unknown;
+  interestRate?: unknown;
+  interestTax?: unknown;
+  interestPlan?: unknown;
+  termValue?: unknown;
+  termUnit?: unknown;
+  startDate?: unknown;
+  maturityDate?: unknown;
+  newAccountName?: unknown;
+  newAccountType?: unknown;
   date?: unknown;
   note?: unknown;
   sourcePhrase?: unknown;
@@ -122,6 +155,8 @@ const VALID_UNCERTAIN: Set<VoiceUncertainField> = new Set([
   'person',
   'investment',
   'units',
+  'bank',
+  'terms',
   'date',
   'type',
 ]);
@@ -142,9 +177,12 @@ export function normalizeVoiceItems(
   currency: CurrencyCode,
   todayIso: string,
   holdings: Holding[] = [],
+  institutions: Institution[] = [],
 ): VoiceDraftItem[] {
   const accountIds = new Set(accounts.map((a) => a.id));
   const categoryMap = new Map(categories.map((c) => [c.id, c]));
+  /** Deposits this note adds, so two of them get different names. */
+  const newDeposits: string[] = [];
 
   return rawItems.map((raw, index) => {
     const type: VoiceDraftType =
@@ -152,7 +190,7 @@ export function normalizeVoiceItems(
         ? (raw.type as VoiceDraftType)
         : 'expense';
     const investing = isInvestmentDraft(type);
-    const updating = isInvestmentUpdate(type);
+    const isAccount = type === 'account';
 
     const uncertainSet = new Set<VoiceUncertainField>();
     if (Array.isArray(raw.uncertainFields)) {
@@ -170,20 +208,41 @@ export function normalizeVoiceItems(
       raw.amountMinor > 0
     ) {
       amountInput = minorToInputString(raw.amountMinor, currency);
-    } else {
+    } else if (!isAccount) {
       uncertainSet.add('amount');
     }
 
+    const date = isCalendarDate(raw.date) ? raw.date : todayIso;
+    if (date !== raw.date && !isAccount) uncertainSet.add('date');
+
+    const institutionName =
+      isAccount || type === 'buy' || type === 'opening' ? readInstitution(raw, institutions) : '';
+    if (!institutionName) uncertainSet.delete('bank');
+
     const spokenInvestment =
       investing || type === 'income' ? String(raw.investmentName ?? '').trim().slice(0, 80) : '';
-    const holding = holdings.find((h) => h.investment.name.toLowerCase() === spokenInvestment.toLowerCase());
-    // Interest from something that isn't in the ledger is still ordinary income.
-    const investmentName = holding?.investment.name ?? (investing ? spokenInvestment : '');
-    const investmentKind: InvestmentKind =
-      holding?.investment.kind ??
-      (typeof raw.investmentKind === 'string' && Object.hasOwn(INVESTMENT_KIND_LABELS, raw.investmentKind)
+    const named = holdings.find((h) => sameName(h.investment.name, spokenInvestment));
+    const saidKind =
+      typeof raw.investmentKind === 'string' && Object.hasOwn(INVESTMENT_KIND_LABELS, raw.investmentKind)
         ? (raw.investmentKind as InvestmentKind)
-        : 'unit_trust');
+        : saysTerms(raw)
+          ? 'fixed_deposit'
+          : 'unit_trust';
+    // Money put in with a rate or a term is a deposit of its own, also when one has that name already.
+    const isNewDeposit =
+      (named?.investment.kind ?? saidKind) === 'fixed_deposit' &&
+      ((type === 'buy' && (!named || saysTerms(raw))) || (type === 'opening' && !named));
+    const holding = isNewDeposit ? undefined : named;
+    // Interest from something that isn't in the ledger is still ordinary income.
+    let investmentName = holding?.investment.name ?? (investing ? spokenInvestment : '');
+    const investmentKind: InvestmentKind =
+      holding?.investment.kind ?? (isNewDeposit ? 'fixed_deposit' : saidKind);
+    if (isNewDeposit) {
+      investmentName = nameDeposit(spokenInvestment, institutionName, (name) =>
+        [...holdings.map((h) => h.investment.name), ...newDeposits].some((taken) => sameName(taken, name)),
+      );
+      newDeposits.push(investmentName);
+    }
     const hasUnits = investing && tracksUnits(investmentKind);
     let unitsInput = '';
     let priceInput = '';
@@ -228,7 +287,7 @@ export function normalizeVoiceItems(
     }
 
     let accountId = typeof raw.accountId === 'string' && accountIds.has(raw.accountId) ? raw.accountId : '';
-    if (updating) {
+    if (!isEntryDraft(type)) {
       uncertainSet.delete('account');
     } else if (!accountId && accounts.length > 0) {
       uncertainSet.add('account');
@@ -271,15 +330,23 @@ export function normalizeVoiceItems(
       uncertainSet.delete('category');
     }
 
-    const date = typeof raw.date === 'string' && isCalendarDate(raw.date) ? raw.date : todayIso;
-    if (date !== raw.date) {
-      uncertainSet.add('date');
-    }
+    const details: VoiceDetails = {
+      ...NO_DETAILS,
+      institutionName: institutionName || nameOfBank(institutions, holding?.investment),
+      ...(isAccount && readAccount(raw, institutionName)),
+      ...((type === 'buy' || type === 'opening') &&
+        asksForTerms({ type, investmentKind }, holding?.investment) &&
+        readTerms(raw, type, date, holding?.investment)),
+    };
+    if (!details.rateInput && !details.maturityDate) uncertainSet.delete('terms');
 
     const note = typeof raw.note === 'string' ? raw.note.trim() : '';
     const sourcePhrase = typeof raw.sourcePhrase === 'string' ? raw.sourcePhrase.trim() : '';
     const question =
       estimate ||
+      (details.term && !details.startDate
+        ? 'When did it start? Add the day, so the app can tell you when it matures.'
+        : '') ||
       (typeof raw.question === 'string' && raw.question.trim()
         ? raw.question.trim()
         : uncertainSet.has('amount')
@@ -299,6 +366,7 @@ export function normalizeVoiceItems(
       unitsInput,
       priceInput,
       tradeOrder,
+      ...details,
       date,
       note,
       sourcePhrase,
@@ -308,6 +376,9 @@ export function normalizeVoiceItems(
     };
   });
 }
+
+const nameOfBank = (institutions: Institution[], investment: Investment | undefined) =>
+  institutions.find((i) => i.id === investment?.institutionId)?.name ?? '';
 
 export function findPersonByName(people: Person[], name: string): Person | undefined {
   const wanted = name.trim().toLowerCase();
@@ -384,7 +455,7 @@ export function findDuplicateMatches(
   people: Person[],
   investments: Investment[] = [],
 ): DuplicateMatch[] {
-  if (isInvestmentUpdate(draft.type)) return [];
+  if (!isEntryDraft(draft.type)) return [];
   const parsed = parseMoneyToMinor(draft.amountInput, currency, {
     allowNegative: false,
     allowZero: false,
@@ -462,6 +533,8 @@ export interface DraftApprovalCheck {
   amountMinor?: number;
   unitsE4?: number;
   priceE4?: number;
+  /** For a new deposit, or the opening balance of one. */
+  terms?: DepositTerms;
   /** What approving would overwrite. */
   notice?: string;
   errors: Partial<
@@ -474,6 +547,11 @@ export interface DraftApprovalCheck {
       | 'investment'
       | 'units'
       | 'price'
+      | 'rate'
+      | 'tax'
+      | 'start'
+      | 'maturity'
+      | 'accountName'
       | 'date',
       string
     >
@@ -488,7 +566,7 @@ function checkInvestmentDraft(
   currency: CurrencyCode,
   holdings: Holding[],
   batch: VoiceDraftItem[],
-): Pick<DraftApprovalCheck, 'unitsE4' | 'priceE4' | 'notice' | 'errors'> {
+): Omit<DraftApprovalCheck, 'ready' | 'amountMinor'> {
   const errors: DraftApprovalCheck['errors'] = {};
   const name = draft.investmentName.trim();
   const holding = holdings.find((h) => sameName(h.investment.name, name));
@@ -511,7 +589,10 @@ function checkInvestmentDraft(
 
   if (!draftHasUnits(draft)) {
     const opening = draft.type === 'opening' ? holding?.investment : undefined;
-    return { errors, notice: replacedOpening(opening, currency) };
+    const notice = replacedOpening(opening, currency);
+    if (!asksForTerms(draft, holding?.investment)) return { errors, notice };
+    const { terms, errors: termErrors } = checkTerms(draft);
+    return { errors: { ...errors, ...termErrors }, terms, notice };
   }
 
   if (draft.type === 'price') {
@@ -549,7 +630,27 @@ export function validateVoiceDraftItem(
     ? checkInvestmentDraft(draft, currency, holdings, batch)
     : { errors: {} };
   const errors: DraftApprovalCheck['errors'] = { ...investing.errors };
-  const updating = isInvestmentUpdate(draft.type);
+  if (draft.type === 'account') {
+    const name = draft.accountName.trim();
+    const isTaken =
+      accounts.some((a) => sameName(a.name, name)) ||
+      batch.some(
+        (other) =>
+          other.id !== draft.id &&
+          other.status !== 'removed' &&
+          other.type === 'account' &&
+          sameName(other.accountName, name),
+      );
+    if (!name) errors.accountName = 'Enter a name for the account.';
+    else if (isTaken) errors.accountName = `You already have an account called “${name}”.`;
+    const balance = parseMoneyToMinor(draft.amountInput.trim() || '0', currency, { allowZero: true });
+    if (!balance.ok) errors.amount = balance.error;
+    return {
+      ready: Object.keys(errors).length === 0,
+      amountMinor: balance.ok ? balance.minor : undefined,
+      errors,
+    };
+  }
   // A unit price is all a price update needs.
   const needsAmount = !(draft.type === 'price' && draftHasUnits(draft));
   const parsed = parseMoneyToMinor(draft.amountInput, currency, {
@@ -566,7 +667,7 @@ export function validateVoiceDraftItem(
   }
 
   const accIds = new Set(accounts.map((a) => a.id));
-  if (!updating && (!draft.accountId || !accIds.has(draft.accountId))) {
+  if (isEntryDraft(draft.type) && (!draft.accountId || !accIds.has(draft.accountId))) {
     errors.account = 'Choose an account.';
   }
 
@@ -604,17 +705,59 @@ export function validateVoiceDraftItem(
 }
 
 /**
+ * Drafts that take more out of an account than it has, with what to say about it. Everything coming
+ * in from the same note counts, and so does what goes out before it.
+ */
+export function findLowBalances(
+  drafts: VoiceDraftItem[],
+  accounts: Account[],
+  balanceFor: BalanceFor,
+  currency: CurrencyCode,
+): Record<string, string> {
+  const moves = drafts.flatMap((draft) => {
+    const amount = parseMoneyToMinor(draft.amountInput, currency);
+    const { type } = draft;
+    return amount.ok && isEntryDraft(type)
+      ? [{ draft, minor: amount.minor, direction: accountDirection(type) }]
+      : [];
+  });
+  const change: Record<string, number> = {};
+  const add = (accountId: string, minor: number) => {
+    change[accountId] = (change[accountId] ?? 0) + minor;
+  };
+  for (const { draft, minor, direction } of moves) {
+    if (direction > 0) add(draft.accountId, minor);
+    else if (draft.type === 'transfer') add(draft.toAccountId, minor);
+  }
+  const found: Record<string, string> = {};
+  for (const { draft, minor, direction } of moves) {
+    if (direction > 0) continue;
+    const balance = balanceFor(draft.accountId, draft.date);
+    const text = lowBalanceText(
+      accounts.find((a) => a.id === draft.accountId),
+      balance === undefined ? undefined : balance + (change[draft.accountId] ?? 0),
+      minor,
+      currency,
+    );
+    if (text) found[draft.id] = text;
+    add(draft.accountId, -minor);
+  }
+  return found;
+}
+
+/**
  * Applies an edit to a draft: works out the third of amount, units and price, and takes the kind
  * from the investment when the name is one that exists.
  */
 export function applyInvestmentEdit(
-  draft: VoiceDraftItem,
+  previous: VoiceDraftItem,
   patch: Partial<VoiceDraftItem>,
   currency: CurrencyCode,
   investments: Investment[],
 ): VoiceDraftItem {
+  const draft = { ...previous, ...patch };
   const known = findInvestmentByName(investments, draft.investmentName);
-  const next = { ...draft, investmentKind: known?.kind ?? draft.investmentKind };
+  const next = followDays(previous, { ...draft, investmentKind: known?.kind ?? draft.investmentKind });
   if (!draftHasUnits(next) || next.type === 'price') return next;
   for (const [key, field] of [
     ['amountInput', 'amount'],
@@ -716,6 +859,8 @@ export const UNCERTAIN_FIELD_LABELS: Record<VoiceUncertainField, string> = {
   person: 'Confirm person',
   investment: 'Confirm investment',
   units: 'Confirm units',
+  bank: 'Confirm bank',
+  terms: 'Confirm interest and term',
   date: 'Confirm date',
   type: 'Confirm type',
 };

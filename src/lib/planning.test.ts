@@ -225,6 +225,7 @@ describe('portability helpers', () => {
       goals: [],
       people: [],
       investments: [],
+      investmentValues: [],
       settings: { id: 'app', currency: 'LKR', theme: 'dark', seeded: true },
     });
     const ok = parseAndValidateBackupJson(json);

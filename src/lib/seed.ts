@@ -5,12 +5,13 @@ import type {
   Category,
   Institution,
   Investment,
+  InvestmentValue,
   Person,
   RecurringRule,
   SavingsGoal,
   Transaction,
 } from '../types';
-import { shiftIsoDate, shiftMonthKey, toLocalIsoDate } from './dates';
+import { monthEndIso, shiftIsoDate, shiftMonthKey, toLocalIsoDate } from './dates';
 import { dueDayOf } from './planning';
 
 export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData {
@@ -546,6 +547,14 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
     },
   ];
 
+  const investmentValues: InvestmentValue[] = [
+    { date: monthEndIso(twoMonthsAgo), unitPriceE4: 251200 },
+    { date: monthEndIso(prevMonth), unitPriceE4: 259800 },
+  ]
+    // On the first of the month, yesterday's price above is the one for the month before.
+    .filter(({ date }) => date < shiftIsoDate(todayIso, -1))
+    .map((value) => ({ ...value, id: `inv-growth:${value.date}`, investmentId: 'inv-growth', gainMinor: 0 }));
+
   return {
     institutions,
     accounts,
@@ -556,5 +565,6 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
     goals,
     people,
     investments,
+    investmentValues,
   };
 }

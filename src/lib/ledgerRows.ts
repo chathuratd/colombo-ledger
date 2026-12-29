@@ -4,6 +4,7 @@ import type {
   Category,
   Institution,
   Investment,
+  InvestmentValue,
   Person,
   RecurringRule,
   SavingsGoal,
@@ -31,6 +32,7 @@ export interface LedgerData {
   goals: SavingsGoal[];
   people: Person[];
   investments: Investment[];
+  investmentValues: InvestmentValue[];
 }
 
 /* Database rows, as in supabase/migrations. The database fills in user_id itself. */
@@ -94,6 +96,14 @@ export interface InvestmentRow {
   updated_at: string;
 }
 
+export interface InvestmentValueRow {
+  id: string;
+  investment_id: string;
+  date: string;
+  unit_price: Nullable<number>;
+  gain_minor: number;
+}
+
 export interface CategoryRow {
   id: string;
   name: string;
@@ -153,6 +163,8 @@ export interface GoalRow {
   saved_minor: number;
   target_date: Nullable<string>;
   account_id: Nullable<string>;
+  investment_id: Nullable<string>;
+  follows_balance: boolean;
   note: Nullable<string>;
   created_at: string;
   updated_at: string;
@@ -290,6 +302,23 @@ export const investmentRow = {
   }),
 };
 
+export const investmentValueRow = {
+  to: (v: InvestmentValue): InvestmentValueRow => ({
+    id: v.id,
+    investment_id: v.investmentId,
+    date: v.date,
+    unit_price: v.unitPriceE4 ?? null,
+    gain_minor: v.gainMinor,
+  }),
+  from: (r: InvestmentValueRow): InvestmentValue => ({
+    id: r.id,
+    investmentId: r.investment_id,
+    date: r.date,
+    unitPriceE4: r.unit_price ?? undefined,
+    gainMinor: r.gain_minor,
+  }),
+};
+
 export const categoryRow = {
   to: (c: Category): CategoryRow => ({
     id: c.id,
@@ -406,6 +435,8 @@ export const goalRow = {
     saved_minor: g.savedMinor,
     target_date: orNull(g.targetDate),
     account_id: orNull(g.accountId),
+    investment_id: g.accountId ? null : orNull(g.investmentId),
+    follows_balance: Boolean(g.followsBalance && (g.accountId || g.investmentId)),
     note: orNull(g.note),
     created_at: timestamp(g.createdAt),
     updated_at: timestamp(g.updatedAt),
@@ -417,6 +448,8 @@ export const goalRow = {
     savedMinor: r.saved_minor,
     targetDate: orUndefined(r.target_date),
     accountId: orUndefined(r.account_id),
+    investmentId: orUndefined(r.investment_id),
+    followsBalance: r.follows_balance || undefined,
     note: orUndefined(r.note),
     createdAt: timestamp(r.created_at),
     updatedAt: timestamp(r.updated_at),
@@ -435,6 +468,7 @@ export function toLedgerPayload(data: LedgerData) {
     goals: data.goals.map(goalRow.to),
     people: data.people.map(personRow.to),
     investments: data.investments.map(investmentRow.to),
+    investment_values: data.investmentValues.map(investmentValueRow.to),
   };
 }
 
@@ -561,11 +595,20 @@ export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped:
               : undefined,
         };
       }),
-      goals: data.goals.map((g) => ({
-        ...g,
-        accountId: g.accountId && accountIds.has(g.accountId) ? g.accountId : undefined,
-        targetDate: isCalendarDate(g.targetDate) ? g.targetDate : undefined,
-      })),
+      investmentValues: data.investmentValues.filter(
+        (v) => investmentIds.has(v.investmentId) && isCalendarDate(v.date),
+      ),
+      goals: data.goals.map((g) => {
+        const accountId = g.accountId && accountIds.has(g.accountId) ? g.accountId : undefined;
+        const investmentId = accountId || !g.followsBalance ? undefined : knownInvestment(g.investmentId);
+        return {
+          ...g,
+          accountId,
+          investmentId,
+          followsBalance: Boolean(g.followsBalance && (accountId || investmentId)),
+          targetDate: isCalendarDate(g.targetDate) ? g.targetDate : undefined,
+        };
+      }),
     },
   };
 }

@@ -130,9 +130,13 @@ interface ContextInvestment {
   kind: string;
 }
 
-/** Everything a note can turn into. The last four are about investments. */
-const ITEM_TYPES = ['expense', 'income', 'transfer', 'gave', 'got', 'buy', 'sell', 'opening', 'price'];
+/** Everything a note can turn into. The four before "account" are about investments. */
+const ITEM_TYPES = ['expense', 'income', 'transfer', 'gave', 'got', 'buy', 'sell', 'opening', 'price', 'account'];
 const INVESTMENT_KINDS = ['unit_trust', 'stock', 'fixed_deposit', 'other'];
+const ACCOUNT_TYPES = ['cash', 'bank', 'card', 'wallet'];
+const TERM_UNITS = ['days', 'months', 'years'];
+/** The ids of INTEREST_PLANS in src/lib/fixedDeposits.ts. */
+const INTEREST_PLANS = ['at_maturity', 'monthly', 'quarterly', 'annually', 'added_monthly', 'added_quarterly', 'added_annually'];
 
 type VoiceLanguageHint = 'auto' | 'en' | 'si';
 
@@ -151,6 +155,8 @@ interface ParseRequestBody {
   people?: string[];
   /** What the user already holds. */
   investments?: ContextInvestment[];
+  /** Names of the banks and companies the user already has. */
+  institutions?: string[];
 }
 
 const VOICE_RESPONSE_SCHEMA = {
@@ -159,7 +165,7 @@ const VOICE_RESPONSE_SCHEMA = {
     transactions: {
       type: 'array',
       description:
-        'Money-involving transactions, and statements about investments, extracted from the transcript. Empty array if there are none.',
+        'Money-involving transactions, and statements about investments or new accounts, extracted from the transcript. Empty array if there are none.',
       items: {
         type: 'object',
         properties: {
@@ -211,6 +217,53 @@ const VOICE_RESPONSE_SCHEMA = {
             description:
               'Price of ONE unit or share in MAJOR currency units as a plain number (e.g. 25.30 -> 25.3, not 2530). Return null if not stated. NEVER calculate it.',
           },
+          institutionName: {
+            type: ['string', 'null'],
+            description:
+              'For buy, opening and account: the bank or company it is with, as said. Return null for other types or if none was said.',
+          },
+          interestRate: {
+            type: ['number', 'null'],
+            description:
+              'For a fixed deposit (buy or opening): the yearly interest rate in percent as a plain number (10% -> 10). Return null if not stated.',
+          },
+          interestTax: {
+            type: ['number', 'null'],
+            description:
+              'For a fixed deposit (buy or opening): the tax taken off the interest, in percent (5% tax -> 5). Return null if not stated.',
+          },
+          interestPlan: {
+            type: ['string', 'null'],
+            description: `For a fixed deposit (buy or opening), only if how the interest is paid was said: exactly one of ${INTEREST_PLANS.join(', ')}. The added_ ones are for interest that is added to the deposit. Otherwise null.`,
+          },
+          termValue: {
+            type: ['integer', 'null'],
+            description:
+              'For a fixed deposit (buy or opening): how long it runs, as a whole number of termUnit (one year -> 1, 18 months -> 18). Return null if not stated.',
+          },
+          termUnit: {
+            type: ['string', 'null'],
+            description: `Exactly one of ${TERM_UNITS.join(', ')}, together with termValue. Otherwise null.`,
+          },
+          startDate: {
+            type: ['string', 'null'],
+            description:
+              'For a fixed deposit (buy or opening): the ISO date YYYY-MM-DD it started, only if that day was said. Otherwise null.',
+          },
+          maturityDate: {
+            type: ['string', 'null'],
+            description:
+              'For a fixed deposit (buy or opening): the ISO date YYYY-MM-DD it ends or matures, only if that day was said. NEVER calculate it from the term.',
+          },
+          newAccountName: {
+            type: ['string', 'null'],
+            description:
+              'For account only: a short name for the new account (e.g. "HNB savings"). Otherwise null.',
+          },
+          newAccountType: {
+            type: ['string', 'null'],
+            description: `For account only: exactly one of ${ACCOUNT_TYPES.join(', ')}. Otherwise null.`,
+          },
           date: {
             type: 'string',
             description:
@@ -238,6 +291,8 @@ const VOICE_RESPONSE_SCHEMA = {
                 'person',
                 'investment',
                 'units',
+                'bank',
+                'terms',
                 'date',
                 'type',
               ],
@@ -262,6 +317,16 @@ const VOICE_RESPONSE_SCHEMA = {
           'investmentKind',
           'units',
           'unitPrice',
+          'institutionName',
+          'interestRate',
+          'interestTax',
+          'interestPlan',
+          'termValue',
+          'termUnit',
+          'startDate',
+          'maturityDate',
+          'newAccountName',
+          'newAccountType',
           'date',
           'note',
           'sourcePhrase',
@@ -329,7 +394,7 @@ function buildTranscriptionPrompt(languageHint: VoiceLanguageHint): string {
   return [
     'Transcribe this personal money note verbatim.',
     hintLine,
-    'Preserve every number, spoken amount (including Sinhala number words like හාරසිය පනහ, නවසියය, දාහ, දෙදාහ, තුන්දාස් පන්සියය, පන්දාහ), currency, people/account/fund names, numbers of units and unit prices with all their decimals, relative dates, and self-corrections (e.g., "no, it was 900", "නෑ 900යි") accurately.',
+    'Preserve every number, spoken amount (including Sinhala number words like හාරසිය පනහ, නවසියය, දාහ, දෙදාහ, තුන්දාස් පන්සියය, පන්දාහ), currency, people/bank/account/fund names, numbers of units, unit prices and percentages with all their decimals, lengths of time, relative dates, and self-corrections (e.g., "no, it was 900", "නෑ 900යි") accurately.',
     'Do not summarize, translate, or omit any phrase. Return only the transcript text.',
   ].join(' ');
 }
@@ -342,6 +407,7 @@ function buildExtractionInstruction(
   categories: ContextCategory[],
   people: string[],
   investments: ContextInvestment[],
+  institutions: string[],
   languageHint: VoiceLanguageHint,
 ): string {
   const factor = 10 ** decimals;
@@ -362,9 +428,10 @@ function buildExtractionInstruction(
     `- Available categories: ${JSON.stringify(categories)}`,
     `- People the user already lends to or borrows from: ${JSON.stringify(people)}`,
     `- Investments the user already has: ${JSON.stringify(investments)}`,
+    `- Banks and companies the user already has: ${JSON.stringify(institutions)}`,
     ``,
     `Rules:`,
-    `1. Apart from investments already held and their new prices (rule 13), ONLY include activities that actually involve money moving (spent, paid, received, earned, repaid, transferred, withdrew, topped up — or Sinhala/Singlish equivalents: ගියා, ගෙව්වා, වියදම්, ලැබුණා, ආපහු දුන්නා, මාරු කළා, සල්ලි ගත්තා, දැම්මා, පඩි, gewwa, dunna, apahu dunna, hambuna, damma, gatta, padi).`,
+    `1. Apart from investments already held and their new prices (rule 13) and new accounts (rule 14), ONLY include activities that actually involve money moving (spent, paid, received, earned, repaid, transferred, withdrew, topped up — or Sinhala/Singlish equivalents: ගියා, ගෙව්වා, වියදම්, ලැබුණා, ආපහු දුන්නා, මාරු කළා, සල්ලි ගත්තා, දැම්මා, පඩි, gewwa, dunna, apahu dunna, hambuna, damma, gatta, padi).`,
     `2. Ignore non-money activities (e.g. "went for a walk", "called mom", "හවස ඇවිදින්න ගියා", "අම්මට කෝල් කළා") and list them briefly in ignoredPhrases using verbatim phrasing.`,
     `3. NEVER invent, guess, or estimate a missing amount. If an expense/income/transfer has no stated amount (e.g. "bought groceries today", "බඩු ගත්තා", "kade gihin badu gatta"), set amountMinor to null, include "amount" in uncertainFields, and set question to a short prompt asking how much (e.g. "How much did you spend on groceries?" or "බඩු ගන්න කීයක් ගියාද?").`,
     `4. Handle self-corrections cleanly: if the speaker says "lunch for 800, no, it was 900", "දවල් කෑමට 800ක්, නෑ 900ක් ගියා", or "lunch 800 na na 900", output ONE transaction with amountMinor for 900 (${900 * factor}).`,
@@ -385,7 +452,12 @@ function buildExtractionInstruction(
     `   For buy, sell, opening and price: set investmentName using the exact spelling from the investments list when it is the same one, otherwise the name as spoken without words like "units of". If no name was said and the list has exactly one that fits, use it; if it stays unclear, set null and include "investment" in uncertainFields. Set investmentKind, categoryId=null and personName=null.`,
     `   units and unitPrice are plain numbers with every decimal that was said: "100 units at 25.30" -> units=100, unitPrice=25.3. amountMinor is only a TOTAL that was said. When units and unit price were said but no total, set amountMinor=null and do NOT add "amount" to uncertainFields or ask a question, because the app multiplies them.`,
     `   For opening, amountMinor is what it cost in total, or the money put in, and unitPrice is what one unit cost. If the user also says today's price or value, add a separate "price" item for it. For price, use unitPrice for one unit, or amountMinor for what all of it is worth. For opening and price set accountId=null and do NOT add "account" to uncertainFields.`,
+    `   For buy and opening, set institutionName to the bank or company it is with if one was said, using the exact spelling from the banks list when it is the same one.`,
+    `   For a fixed deposit (buy or opening), also set everything that was said about it: interestRate and interestTax in percent ("at 10%" / "සියයට 10ට" -> 10, "with 5% tax" / "බද්ද 5%" -> 5), termValue and termUnit ("for one year" / "අවුරුද්දකට" -> 1 and years, "හය මාසයකට" / "maasa hayakata" -> 6 and months), startDate or maturityDate if that day was said, and interestPlan if how it is paid was said ("interest every month" / "පොලිය මාසෙන් මාසෙට" -> monthly, "interest is added every month" -> added_monthly). NEVER calculate dates or interest, because the app does. Use the "terms" uncertain field only when a rate or a length of time was unclear.`,
+    `   Name a fixed deposit only by a name the user gave it. If they only said the bank, set investmentName=null, do NOT add "investment" to uncertainFields and do not ask, because the app names it after the bank. A deposit that is described with a rate or a term is a new one. If a deposit was only renewed by the bank, no money moved, so put that in ignoredPhrases.`,
+    `   Example: "I opened a fixed deposit with 500,000 at Beta Bank for one year at 10%, with 5% tax" -> {type:"buy", investmentKind:"fixed_deposit", investmentName:null, institutionName:"Beta Bank", amountMinor:${500000 * factor}, interestRate:10, interestTax:5, termValue:1, termUnit:"years", startDate:null, maturityDate:null}. The account it was paid from follows rule 8.`,
     `   Example: "I have 2000 units of Alpha Fund that cost 45,000, the price is 26.10 today" -> {type:"opening", investmentName:"Alpha Fund", units:2000, unitPrice:null, amountMinor:${45000 * factor}} and {type:"price", investmentName:"Alpha Fund", units:null, unitPrice:26.1, amountMinor:null}.`,
+    `14. "account": the user opened, or asks to add, a bank account, card or wallet of their own that is NOT in the accounts list ("I opened a savings account at HNB with 20,000", "add my new Beta Bank card", "HNB එකේ ගිණුමක් ඇරියා", "HNB eke ginumak eriya"). Never use it for an account that is only mentioned as where money came from or went. Set newAccountName to a short name such as "HNB savings", newAccountType, and institutionName to its bank. amountMinor is the balance in it now, or what is owed now on a card. Set accountId=null and categoryId=null, and do NOT add "account" or, when no balance was said, "amount" to uncertainFields. If the money in it was moved from one of the available accounts, set amountMinor=null and question to a short reminder to add that transfer once the account is there.`,
   ].join('\n');
 }
 
@@ -473,6 +545,13 @@ export async function handleVoiceRequest(request: Request): Promise<Response> {
         }))
     : [];
 
+  const institutions: string[] = Array.isArray(body.institutions)
+    ? body.institutions
+        .filter((name): name is string => typeof name === 'string' && name.trim() !== '')
+        .slice(0, 100)
+        .map((name) => name.slice(0, 80))
+    : [];
+
   let transcript = '';
 
   try {
@@ -538,6 +617,7 @@ export async function handleVoiceRequest(request: Request): Promise<Response> {
           categories,
           people,
           investments,
+          institutions,
           languageHint,
         ),
         response_format: {
@@ -580,6 +660,7 @@ export async function handleVoiceRequest(request: Request): Promise<Response> {
         const isOwed = type === 'gave' || type === 'got';
         const isUpdate = type === 'opening' || type === 'price';
         const isInvestment = isUpdate || type === 'buy' || type === 'sell';
+        const isAccount = type === 'account';
         const uncertain = new Set<string>(
           Array.isArray(item.uncertainFields)
             ? item.uncertainFields.filter((x): x is string => typeof x === 'string')
@@ -587,7 +668,7 @@ export async function handleVoiceRequest(request: Request): Promise<Response> {
         );
 
         let accountId = typeof item.accountId === 'string' ? item.accountId : null;
-        if (isUpdate) {
+        if (isUpdate || isAccount) {
           accountId = null;
           uncertain.delete('account');
         } else if (accountId && !validAccountIds.has(accountId)) {
@@ -604,7 +685,7 @@ export async function handleVoiceRequest(request: Request): Promise<Response> {
         }
 
         let categoryId = typeof item.categoryId === 'string' ? item.categoryId : null;
-        if (type === 'transfer' || isOwed || isInvestment) {
+        if (type === 'transfer' || isOwed || isInvestment || isAccount) {
           categoryId = null;
         } else if (categoryId && validCategories.get(categoryId) !== type) {
           categoryId = null;
@@ -618,11 +699,22 @@ export async function handleVoiceRequest(request: Request): Promise<Response> {
           (isInvestment || type === 'income') && typeof item.investmentName === 'string'
             ? item.investmentName.trim() || null
             : null;
-        if (isInvestment && !investmentName) uncertain.add('investment');
         const investmentKind =
           isInvestment && INVESTMENT_KINDS.includes(String(item.investmentKind))
             ? item.investmentKind
             : null;
+        const canHaveBank = isAccount || type === 'buy' || type === 'opening';
+        // One without a name is called after its bank.
+        const isDeposit = !isAccount && canHaveBank && investmentKind === 'fixed_deposit';
+        if (isInvestment && !investmentName && !isDeposit) uncertain.add('investment');
+        const words = (value: unknown, applies: boolean) =>
+          applies && typeof value === 'string' && !hasForeignNoise(value) ? value.trim().slice(0, 80) || null : null;
+        const oneOf = (value: unknown, allowed: string[], applies: boolean) =>
+          applies && allowed.includes(String(value)) ? String(value) : null;
+        const isoDay = (value: unknown) =>
+          isDeposit && typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+        const ofDeposit = (value: unknown) =>
+          isDeposit && typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
         const plainNumber = (value: unknown) =>
           isInvestment && typeof value === 'number' && Number.isFinite(value) && value > 0
             ? value
@@ -662,6 +754,16 @@ export async function handleVoiceRequest(request: Request): Promise<Response> {
           investmentKind,
           units: plainNumber(item.units),
           unitPrice: plainNumber(item.unitPrice),
+          institutionName: words(item.institutionName, canHaveBank),
+          interestRate: ofDeposit(item.interestRate),
+          interestTax: ofDeposit(item.interestTax),
+          interestPlan: oneOf(item.interestPlan, INTEREST_PLANS, isDeposit),
+          termValue: ofDeposit(item.termValue),
+          termUnit: oneOf(item.termUnit, TERM_UNITS, isDeposit),
+          startDate: isoDay(item.startDate),
+          maturityDate: isoDay(item.maturityDate),
+          newAccountName: words(item.newAccountName, isAccount),
+          newAccountType: oneOf(item.newAccountType, ACCOUNT_TYPES, isAccount),
           note,
           uncertainFields: Array.from(uncertain),
           question,

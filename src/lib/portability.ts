@@ -15,6 +15,7 @@ import {
   type CurrencyCode,
   type Institution,
   type Investment,
+  type InvestmentValue,
   type Person,
   type RecurringRule,
   type SavingsGoal,
@@ -423,7 +424,7 @@ export function parseTransactionsCsv(
 
 export interface FullLedgerBackup {
   app: 'colombo-ledger';
-  version: 6;
+  version: 7;
   exportedAt: string;
   data: {
     institutions: Institution[];
@@ -435,6 +436,7 @@ export interface FullLedgerBackup {
     goals: SavingsGoal[];
     people: Person[];
     investments: Investment[];
+    investmentValues: InvestmentValue[];
     settings: AppSettings;
   };
 }
@@ -442,7 +444,7 @@ export interface FullLedgerBackup {
 export function serializeBackupJson(data: FullLedgerBackup['data']): string {
   const payload: FullLedgerBackup = {
     app: 'colombo-ledger',
-    version: 6,
+    version: 7,
     exportedAt: new Date().toISOString(),
     data,
   };
@@ -490,6 +492,8 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
   const investments = Array.isArray(data.investments) ? data.investments : [];
   // Version 4 backups are from before institutions.
   const institutions = Array.isArray(data.institutions) ? data.institutions : [];
+  // Version 6 backups are from before prices were kept over time.
+  const investmentValues = Array.isArray(data.investmentValues) ? data.investmentValues : [];
   const settings = data.settings;
 
   if (!Array.isArray(accounts) || !Array.isArray(categories) || !Array.isArray(transactions)) {
@@ -620,6 +624,19 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
     }
   }
 
+  for (const v of investmentValues) {
+    if (
+      !isRecord(v) ||
+      !isString(v.id) ||
+      !isString(v.investmentId) ||
+      !isString(v.date) ||
+      !(v.unitPriceE4 === undefined || (isInteger(v.unitPriceE4) && v.unitPriceE4 >= 0)) ||
+      !isInteger(v.gainMinor)
+    ) {
+      return { ok: false, error: 'Backup contains an invalid investment price.' };
+    }
+  }
+
   for (const r of recurring) {
     if (
       !isRecord(r) ||
@@ -659,7 +676,7 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
     ok: true,
     backup: {
       app: 'colombo-ledger',
-      version: 6,
+      version: 7,
       exportedAt: isString(raw.exportedAt) ? raw.exportedAt : new Date().toISOString(),
       data: {
         // Version 5 backups say which of two lists each one was in. There is one list now.
@@ -683,6 +700,7 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
         goals: goals as SavingsGoal[],
         people: people as Person[],
         investments: investments as Investment[],
+        investmentValues: investmentValues as InvestmentValue[],
         settings: {
           id: 'app',
           currency: settings.currency as CurrencyCode,

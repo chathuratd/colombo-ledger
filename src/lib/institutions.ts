@@ -12,6 +12,19 @@ export function findInstitutionByName(institutions: Institution[], name: string)
   return institutions.find((i) => nameKey(i.name) === wanted);
 }
 
+/** The one meant by a name as people say it: "Sampath" is "Sampath Bank", unless two would fit. */
+export function matchInstitution(institutions: Institution[], spoken: string): Institution | undefined {
+  const wanted = nameKey(spoken);
+  if (!wanted) return undefined;
+  const exact = findInstitutionByName(institutions, spoken);
+  if (exact) return exact;
+  const close = institutions.filter(({ name }) => {
+    const known = nameKey(name);
+    return known.startsWith(`${wanted} `) || wanted.startsWith(`${known} `);
+  });
+  return close.length === 1 ? close[0] : undefined;
+}
+
 /**
  * Backups from before there was one shared list can have the same bank or company twice. Keeps the
  * first of each name, and says which one an old id now stands for.

@@ -122,7 +122,12 @@ export function Sheet({
     const update = () => {
       const covered = window.innerHeight - viewport.height - viewport.offsetTop;
       const inset = viewport.scale === 1 && covered > KEYBOARD_MIN_PX ? covered : 0;
-      dialogRef.current?.style.setProperty('--keyboard-inset', `${Math.round(inset)}px`);
+      // Left out without a keyboard, so larger screens can center the panel.
+      if (Math.round(inset) > 0) {
+        dialogRef.current?.style.setProperty('--keyboard-inset', `${Math.round(inset)}px`);
+      } else {
+        dialogRef.current?.style.removeProperty('--keyboard-inset');
+      }
     };
     update();
     viewport.addEventListener('resize', update);

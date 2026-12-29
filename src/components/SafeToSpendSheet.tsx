@@ -21,7 +21,7 @@ export function SafeToSpendSheet({
   currency: CurrencyCode;
   onOpenBills: () => void;
 }) {
-  const unplaced = goals.filter((g) => !g.accountId && g.savedMinor > 0).length;
+  const unplaced = goals.filter((g) => !g.accountId && !g.investmentId && g.savedMinor > 0).length;
   const lines = [
     { label: 'Net balance today', minor: safe.balanceMinor },
     {

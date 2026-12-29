@@ -1,7 +1,14 @@
-import { tracksUnits, type CurrencyCode, type InvestmentKind, type TradeType } from '../types';
+import {
+  isTradeType,
+  tracksUnits,
+  type CurrencyCode,
+  type InvestmentKind,
+  type TradeType,
+  type Transaction,
+} from '../types';
 import { formatShortDate, isCalendarDate } from './dates';
 import { formatMinor } from './money';
-import { formatUnitPrice, formatUnits } from './units';
+import { formatUnitPrice, formatUnits, priceOfUnit } from './units';
 import type { Holding } from './investments';
 
 /** What the two directions are called: units are bought and sold, a deposit is put in and taken out. */
@@ -15,6 +22,16 @@ export function tradeLabels(kind: InvestmentKind | undefined): Record<TradeType,
 export function describeTrade(type: TradeType, unitsE4: number | undefined): string {
   if (!unitsE4) return type === 'buy' ? 'Put in' : 'Taken out';
   return `${type === 'buy' ? 'Bought' : 'Sold'} ${formatUnits(unitsE4)}`;
+}
+
+/** One of an investment's entries: "Bought 100 units at 25.30", or its note for a dividend. */
+export function describeEntry(
+  { type, unitsE4, amountMinor, note }: Pick<Transaction, 'type' | 'unitsE4' | 'amountMinor' | 'note'>,
+  currency: CurrencyCode,
+): string {
+  if (!isTradeType(type)) return note.trim() || 'Dividend or interest';
+  const price = unitsE4 ? priceOfUnit(amountMinor, unitsE4, currency) : 0;
+  return `${describeTrade(type, unitsE4)}${price ? ` at ${formatUnitPrice(price, currency)}` : ''}`;
 }
 
 /** "4,500 units at 26.845", or an empty string for investments without units. */
@@ -44,6 +61,7 @@ export function describeOpening(
   { openingUnitsE4, openingCostMinor }: { openingUnitsE4: number; openingCostMinor: number },
   currency: CurrencyCode,
 ): string {
-  const cost = formatMinor(openingCostMinor, currency);
+  // Keeps the currency on the same line as its amount.
+  const cost = formatMinor(openingCostMinor, currency).replaceAll(' ', '\u00a0');
   return openingUnitsE4 > 0 ? `${formatUnits(openingUnitsE4)} that cost ${cost}` : cost;
 }
