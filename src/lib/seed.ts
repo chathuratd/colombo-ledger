@@ -3,6 +3,7 @@ import type {
   Account,
   Budget,
   Category,
+  Institution,
   Investment,
   Person,
   RecurringRule,
@@ -18,6 +19,27 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
   const prevMonth = shiftMonthKey(currentMonth, -1);
   const twoMonthsAgo = shiftMonthKey(currentMonth, -2);
 
+  const institutions: Institution[] = [
+    {
+      id: 'inst-sampath',
+      name: 'Sampath Bank',
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'inst-commercial',
+      name: 'Commercial Bank',
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'inst-ndb-wealth',
+      name: 'NDB Wealth',
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+
   const accounts: Account[] = [
     {
       id: 'acc-cash',
@@ -32,12 +54,13 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
     },
     {
       id: 'acc-sampath',
-      name: 'Sampath Bank',
+      name: 'Sampath Salary',
       type: 'bank',
       color: 'blue',
       openingBalanceMinor: 24500000, // LKR 245,000.00
       note: 'Primary salary checking',
       archived: false,
+      institutionId: 'inst-sampath',
       createdAt: now,
       updatedAt: now,
     },
@@ -49,6 +72,7 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
       openingBalanceMinor: -1240000, // -LKR 12,400.00
       note: 'Statement due 18th',
       archived: false,
+      institutionId: 'inst-commercial',
       createdAt: now,
       updatedAt: now,
     },
@@ -494,6 +518,7 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
       gainMinor: 0,
       valuedOn: shiftIsoDate(todayIso, -1),
       note: 'Long-term savings',
+      institutionId: 'inst-ndb-wealth',
       createdAt: now,
       updatedAt: now,
     },
@@ -503,14 +528,26 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
       kind: 'fixed_deposit',
       openingUnitsE4: 0,
       openingCostMinor: 10000000, // LKR 100,000
-      gainMinor: 480000, // LKR 4,800 of interest so far
-      valuedOn: shiftIsoDate(todayIso, -1),
+      gainMinor: 0,
+      institutionId: 'inst-sampath',
+      interestRateBps: 950, // 9.50%
+      termValue: 12,
+      termUnit: 'months',
+      startDate: shiftIsoDate(todayIso, -180),
+      maturityDate: shiftIsoDate(todayIso, 185),
+      interestMethod: 'simple',
+      interestPayout: 'at_maturity',
+      interestTaxBps: 1000, // 10%
+      reminderDaysBefore: 7,
+      renewalMode: 'manual',
+      maturityAccountId: 'acc-sampath',
       createdAt: now,
       updatedAt: now,
     },
   ];
 
   return {
+    institutions,
     accounts,
     categories,
     transactions,

@@ -1,0 +1,121 @@
+import type { Account, Institution, Investment } from '../types';
+import type { Holding } from './investments';
+
+const nameKey = (name: string) => name.trim().toLowerCase();
+
+export function sortInstitutions(institutions: Institution[]): Institution[] {
+  return [...institutions].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function findInstitutionByName(institutions: Institution[], name: string): Institution | undefined {
+  const wanted = nameKey(name);
+  return institutions.find((i) => nameKey(i.name) === wanted);
+}
+
+/**
+ * Backups from before there was one shared list can have the same bank or company twice. Keeps the
+ * first of each name, and says which one an old id now stands for.
+ */
+export function joinSameNames(institutions: Institution[]): {
+  institutions: Institution[];
+  keptId: (id: string | undefined) => string | undefined;
+} {
+  const kept = new Map<string, Institution>();
+  const ids = new Map<string, string>();
+  for (const institution of institutions) {
+    const key = nameKey(institution.name);
+    if (!kept.has(key)) kept.set(key, institution);
+    ids.set(institution.id, kept.get(key)!.id);
+  }
+  return {
+    institutions: [...kept.values()],
+    keptId: (id) => (id === undefined ? undefined : ids.get(id)),
+  };
+}
+
+/** "HNB" stays as it is, "Sampath Bank" is SB, and "Commercial" is C. */
+export function initialsOf(name: string): string {
+  const words = name.trim().split(/\s+/);
+  if (words.length === 1 && /^\p{Lu}{2,3}$/u.test(words[0])) return words[0];
+  return words
+    .slice(0, 2)
+    .map((word) => [...word][0] ?? '')
+    .join('')
+    .toUpperCase();
+}
+
+export interface InstitutionGroup {
+  institution: Institution;
+  /** In use now. Archived accounts are left out, as they are everywhere else. */
+  accounts: Account[];
+  holdings: Holding[];
+  accountsMinor: number;
+  investmentsMinor: number;
+  totalMinor: number;
+}
+
+export interface InstitutionOverview {
+  /** Largest total first. */
+  groups: InstitutionGroup[];
+  /** With no bank or company chosen. Cash is left out, because it can't have one. */
+  unlinkedAccounts: Account[];
+  unlinkedHoldings: Holding[];
+}
+
+export function groupByInstitution(
+  institutions: Institution[],
+  accounts: Account[],
+  holdings: Holding[],
+  balances: Record<string, number>,
+): InstitutionOverview {
+  const active = accounts.filter((a) => !a.archived);
+  const known = new Set(institutions.map((i) => i.id));
+  const isLinked = (item: { institutionId?: string }) =>
+    item.institutionId !== undefined && known.has(item.institutionId);
+
+  const groups = institutions.map((institution): InstitutionGroup => {
+    const own = active.filter((a) => a.institutionId === institution.id);
+    const held = holdings.filter((h) => h.investment.institutionId === institution.id);
+    const accountsMinor = own.reduce((sum, a) => sum + (balances[a.id] ?? 0), 0);
+    const investmentsMinor = held.reduce((sum, h) => sum + h.valueMinor, 0);
+    return {
+      institution,
+      accounts: own,
+      holdings: held,
+      accountsMinor,
+      investmentsMinor,
+      totalMinor: accountsMinor + investmentsMinor,
+    };
+  });
+
+  return {
+    groups: groups.sort(
+      (a, b) => b.totalMinor - a.totalMinor || a.institution.name.localeCompare(b.institution.name),
+    ),
+    unlinkedAccounts: active.filter((a) => a.type !== 'cash' && !isLinked(a)),
+    unlinkedHoldings: holdings.filter((h) => !isLinked(h.investment)),
+  };
+}
+
+const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/** "2 accounts · 1 deposit · 1 investment", or empty. */
+export function describeContents(accountCount: number, investments: Investment[]): string {
+  const deposits = investments.filter((i) => i.kind === 'fixed_deposit').length;
+  const others = investments.length - deposits;
+  return [
+    accountCount > 0 && counted(accountCount, 'account', 'accounts'),
+    deposits > 0 && counted(deposits, 'deposit', 'deposits'),
+    others > 0 && counted(others, 'investment', 'investments'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** Everything still pointing at it, archived accounts and sold investments too. */
+export function linkedTo(institutionId: string, accounts: Account[], investments: Investment[]) {
+  return {
+    accounts: accounts.filter((a) => a.institutionId === institutionId),
+    investments: investments.filter((i) => i.institutionId === institutionId),
+  };
+}

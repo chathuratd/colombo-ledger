@@ -1,6 +1,11 @@
 import { accountColorOf } from './accountColors';
 import {
   CURRENCIES,
+  FD_INTEREST_METHODS,
+  FD_INTEREST_PAYOUTS,
+  FD_RENEWAL_MODE_LABELS,
+  FD_TERM_UNIT_LABELS,
+  INVESTMENT_KIND_LABELS,
   TRANSACTION_TYPE_LABELS,
   type Account,
   type AppSettings,
@@ -8,6 +13,7 @@ import {
   type Category,
   type CategoryKind,
   type CurrencyCode,
+  type Institution,
   type Investment,
   type Person,
   type RecurringRule,
@@ -15,7 +21,7 @@ import {
   type Transaction,
   type TransactionType,
 } from '../types';
-import { INVESTMENT_KIND_LABELS, isOwedType, isTradeType, tracksUnits } from '../types';
+import { isOwedType, isTradeType, tracksUnits } from '../types';
 import { isCalendarDate } from './dates';
 import { minorToInputString, parseMoneyToMinor } from './money';
 import { parseScaled, scaledToInputString } from './units';
@@ -417,9 +423,10 @@ export function parseTransactionsCsv(
 
 export interface FullLedgerBackup {
   app: 'colombo-ledger';
-  version: 4;
+  version: 6;
   exportedAt: string;
   data: {
+    institutions: Institution[];
     accounts: Account[];
     categories: Category[];
     transactions: Transaction[];
@@ -435,7 +442,7 @@ export interface FullLedgerBackup {
 export function serializeBackupJson(data: FullLedgerBackup['data']): string {
   const payload: FullLedgerBackup = {
     app: 'colombo-ledger',
-    version: 4,
+    version: 6,
     exportedAt: new Date().toISOString(),
     data,
   };
@@ -481,6 +488,8 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
   const people = Array.isArray(data.people) ? data.people : [];
   // Version 3 backups are from before investments.
   const investments = Array.isArray(data.investments) ? data.investments : [];
+  // Version 4 backups are from before institutions.
+  const institutions = Array.isArray(data.institutions) ? data.institutions : [];
   const settings = data.settings;
 
   if (!Array.isArray(accounts) || !Array.isArray(categories) || !Array.isArray(transactions)) {
@@ -551,6 +560,17 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
     }
   }
 
+  for (const inst of institutions) {
+    if (
+      !isRecord(inst) ||
+      !isString(inst.id) ||
+      !isString(inst.name) ||
+      !inst.name.trim()
+    ) {
+      return { ok: false, error: 'Backup contains an invalid institution record.' };
+    }
+  }
+
   for (const i of investments) {
     if (
       !isRecord(i) ||
@@ -563,7 +583,38 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
       !isInteger(i.openingCostMinor) ||
       i.openingCostMinor < 0 ||
       !(i.unitPriceE4 === undefined || (isInteger(i.unitPriceE4) && i.unitPriceE4 >= 0)) ||
-      !isInteger(i.gainMinor)
+      !isInteger(i.gainMinor) ||
+      !(
+        i.interestRateBps === undefined ||
+        (isInteger(i.interestRateBps) && i.interestRateBps >= 0 && i.interestRateBps <= 100000)
+      ) ||
+      !(
+        i.termValue === undefined ||
+        (isInteger(i.termValue) && i.termValue >= 1 && i.termValue <= 36500)
+      ) ||
+      !(i.termUnit === undefined || Object.hasOwn(FD_TERM_UNIT_LABELS, String(i.termUnit))) ||
+      !(
+        i.interestMethod === undefined ||
+        (FD_INTEREST_METHODS as unknown[]).includes(i.interestMethod)
+      ) ||
+      !(
+        i.interestPayout === undefined ||
+        (FD_INTEREST_PAYOUTS as unknown[]).includes(i.interestPayout)
+      ) ||
+      !(
+        i.interestTaxBps === undefined ||
+        (isInteger(i.interestTaxBps) && i.interestTaxBps >= 0 && i.interestTaxBps <= 10000)
+      ) ||
+      !(
+        i.renewalMode === undefined ||
+        Object.hasOwn(FD_RENEWAL_MODE_LABELS, String(i.renewalMode))
+      ) ||
+      !(
+        i.reminderDaysBefore === undefined ||
+        (isInteger(i.reminderDaysBefore) &&
+          i.reminderDaysBefore >= 0 &&
+          i.reminderDaysBefore <= 366)
+      )
     ) {
       return { ok: false, error: 'Backup contains an invalid investment.' };
     }
@@ -608,9 +659,17 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
     ok: true,
     backup: {
       app: 'colombo-ledger',
-      version: 4,
+      version: 6,
       exportedAt: isString(raw.exportedAt) ? raw.exportedAt : new Date().toISOString(),
       data: {
+        // Version 5 backups say which of two lists each one was in. There is one list now.
+        institutions: (institutions as Institution[]).map(({ id, name, note, createdAt, updatedAt }) => ({
+          id,
+          name,
+          ...(note && { note }),
+          createdAt,
+          updatedAt,
+        })),
         // Backups from before account colours get one that fits the account type.
         accounts: (accounts as Account[]).map((acc) => ({
           ...acc,

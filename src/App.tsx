@@ -11,6 +11,7 @@ import type {
   Category,
   CategoryKind,
   CurrencyCode,
+  Institution,
   Investment,
   InvestmentKind,
   Person,
@@ -31,6 +32,7 @@ import {
   deleteBudgetsBulk,
   deleteCategoryRecord,
   deleteGoalRecord,
+  deleteInstitutionRecord,
   deleteInvestmentRecord,
   deletePersonRecord,
   deleteRecurringRecord,
@@ -42,6 +44,8 @@ import {
   putCategoriesBulk,
   putCategory,
   putGoal,
+  putInstitution,
+  saveDepositStep,
   putInvestmentsBulk,
   putPeopleBulk,
   putPerson,
@@ -59,6 +63,16 @@ import {
 } from './lib/db';
 import { accountColorOf, nextAccountColor } from './lib/accountColors';
 import { formatMonthName, toLocalIsoDate, toMonthKey } from './lib/dates';
+import {
+  confirmClosing,
+  confirmInterest,
+  confirmRenewal,
+  depositInfo,
+  type DepositChange,
+  type InterestPayment,
+  type Renewal,
+} from './lib/fixedDeposits';
+import { findInstitutionByName, groupByInstitution, sortInstitutions } from './lib/institutions';
 import {
   applyInvestmentUpdates,
   computePortfolio,
@@ -83,9 +97,16 @@ import { findPersonByName, isInvestmentUpdate } from './lib/voice';
 import { AccountDrawer } from './components/AccountDrawer';
 import { AccountsView } from './components/AccountsView';
 import { AppShell } from './components/AppShell';
+import { DepositSheet, EndDepositSheet, RecordInterestSheet } from './components/DepositSheets';
 import { BalanceSheet } from './components/BalanceSheet';
 import { ErrorState, LoadingLedgerSkeleton } from './components/FeedbackStates';
-import { InvestmentSheet, PricesSheet, type InvestmentPayload } from './components/InvestmentSheets';
+import {
+  InvestmentSheet,
+  PricesSheet,
+  type InvestmentPayload,
+} from './components/InvestmentSheets';
+import type { InvestmentHandlers } from './components/InvestmentRow';
+import { InstitutionsView, type AccountHandlers, type Linkable } from './components/InstitutionsView';
 import { InvestmentsView } from './components/InvestmentsView';
 import { OverviewView } from './components/OverviewView';
 import { RecordBillSheet, type BillRecord, type PersonPayload } from './components/PlanSheets';
@@ -108,6 +129,9 @@ function createId(prefix: string): string {
   }
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
+
+const nameOf = (items: Array<{ id: string; name: string }>, id: string | undefined) =>
+  items.find((item) => item.id === id)?.name;
 
 const DEFAULT_FILTERS: TransactionFilters = {
   query: '',
@@ -164,6 +188,7 @@ export default function App({
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
 
+  const [institutions, setInstitutions] = useState<Institution[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -202,6 +227,7 @@ export default function App({
     type: 'cash',
     color: 'ochre',
     openingBalanceInput: '',
+    institutionId: '',
     note: '',
   });
 
@@ -214,8 +240,11 @@ export default function App({
     target:
       | { kind: 'record'; rule: RecurringRule }
       | { kind: 'balance'; account: Account }
-      | { kind: 'investment'; investment?: Investment }
-      | { kind: 'prices'; holdings: Holding[] };
+      | { kind: 'investment'; investment?: Investment; institutionId?: string }
+      | { kind: 'prices'; holdings: Holding[] }
+      | { kind: 'deposit'; holding: Holding }
+      | { kind: 'deposit-interest'; holding: Holding }
+      | { kind: 'deposit-end'; holding: Holding };
   } | null>(null);
   type MoneySheetTarget = NonNullable<typeof moneySheet>['target'];
   const openMoneySheet = useCallback((target: MoneySheetTarget) => {
@@ -235,6 +264,7 @@ export default function App({
 
   const loadedAtRef = useRef(0);
   const applySnapshot = useCallback((snapshot: LedgerSnapshot) => {
+    setInstitutions(sortInstitutions(snapshot.institutions));
     setAccounts(snapshot.accounts);
     setCategories(snapshot.categories);
     setTransactions(snapshot.transactions);
@@ -378,6 +408,11 @@ export default function App({
   const portfolio = useMemo(
     () => computePortfolio(investments, transactions, settings.currency, todayIso),
     [investments, transactions, settings.currency, todayIso],
+  );
+  /** What is held at each bank or company. */
+  const banks = useMemo(
+    () => groupByInstitution(institutions, accounts, portfolio.open, balances),
+    [institutions, accounts, portfolio, balances],
   );
   /** For pickers: the one used last comes first, and the ones no longer held last. */
   const investmentsByUse = useMemo(() => {
@@ -871,6 +906,170 @@ export default function App({
     [investments, showUndo],
   );
 
+  /** With no fitting one it's left open, rather than filed under something like Salary. */
+  const interestCategoryId = useMemo((): string | undefined => {
+    const income = categories.filter((c) => c.kind === 'income');
+    return (
+      income.find((c) => /interest|dividend|invest/i.test(c.name)) ??
+      income.find((c) => /other/i.test(c.name))
+    )?.id;
+  }, [categories]);
+
+  /** Saves a deposit's next step with its entries, and offers to take it all back. */
+  const saveDepositChange = useCallback(
+    async (previous: Investment, change: DepositChange, label: string): Promise<boolean> => {
+      setActionError('');
+      const now = new Date().toISOString();
+      const investment: Investment = { ...change.investment, updatedAt: now };
+      const added = change.entries.map(
+        (entry, index): Transaction => ({
+          ...entry,
+          id: createId(`dep${index}`),
+          source: 'manual',
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+      try {
+        await saveDepositStep(previous, investment, { add: added });
+        setInvestments((prev) => prev.map((i) => (i.id === investment.id ? investment : i)));
+        setTransactions((prev) => [...added, ...prev]);
+        showUndo({
+          id: createId('undo'),
+          label,
+          kind: 'deposit-step',
+          previousInvestments: [previous],
+          savedInvestment: investment,
+          createdTransactionIds: added.map((t) => t.id),
+        });
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save the deposit.');
+        return false;
+      }
+    },
+    [showUndo],
+  );
+
+  const handleRecordInterest = useCallback(
+    async (holding: Holding, payment: InterestPayment): Promise<boolean> => {
+      const { next } = depositInfo(holding);
+      if (!next) return false;
+      return saveDepositChange(
+        holding.investment,
+        confirmInterest(holding, next, payment, interestCategoryId),
+        payment.amountMinor > 0 ? 'Interest recorded' : 'Marked as recorded',
+      );
+    },
+    [interestCategoryId, saveDepositChange],
+  );
+
+  const handleRenewDeposit = useCallback(
+    (holding: Holding, renewal: Renewal): Promise<boolean> =>
+      saveDepositChange(
+        holding.investment,
+        confirmRenewal(holding, renewal, interestCategoryId),
+        `Renewed “${holding.investment.name}”`,
+      ),
+    [interestCategoryId, saveDepositChange],
+  );
+
+  const handleCloseDeposit = useCallback(
+    (holding: Holding, payment: InterestPayment): Promise<boolean> =>
+      saveDepositChange(
+        holding.investment,
+        confirmClosing(holding, payment, interestCategoryId),
+        `Closed “${holding.investment.name}”`,
+      ),
+    [interestCategoryId, saveDepositChange],
+  );
+
+  const handleAddInstitution = useCallback(
+    async (name: string): Promise<string | null> => {
+      setActionError('');
+      const trimmed = name.trim();
+      const existing = findInstitutionByName(institutions, trimmed);
+      if (existing) return existing.id;
+      const now = new Date().toISOString();
+      const created: Institution = {
+        id: createId('ins'),
+        name: trimmed,
+        createdAt: now,
+        updatedAt: now,
+      };
+      try {
+        await putInstitution(created);
+        setInstitutions((prev) => sortInstitutions([...prev, created]));
+        return created.id;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to add it.');
+        return null;
+      }
+    },
+    [institutions],
+  );
+
+  const handleRenameInstitution = useCallback(
+    async (institution: Institution, name: string): Promise<boolean> => {
+      setActionError('');
+      const updated: Institution = { ...institution, name, updatedAt: new Date().toISOString() };
+      try {
+        await putInstitution(updated);
+        setInstitutions((prev) =>
+          sortInstitutions(prev.map((i) => (i.id === updated.id ? updated : i))),
+        );
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to rename it.');
+        return false;
+      }
+    },
+    [],
+  );
+
+  const handleDeleteInstitution = useCallback(
+    async (institution: Institution) => {
+      setActionError('');
+      try {
+        await deleteInstitutionRecord(institution.id);
+        goBack();
+        setInstitutions((prev) => prev.filter((i) => i.id !== institution.id));
+        showUndo({
+          id: createId('undo'),
+          label: `Deleted “${institution.name}”`,
+          kind: 'delete-institution',
+          previousInstitution: institution,
+        });
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : `Failed to delete “${institution.name}”.`);
+      }
+    },
+    [goBack, showUndo],
+  );
+
+  const handleLinkInstitution = useCallback(
+    async (item: Linkable, institutionId: string): Promise<boolean> => {
+      setActionError('');
+      const changes = { institutionId, updatedAt: new Date().toISOString() };
+      try {
+        if (item.account) {
+          const updated: Account = { ...item.account, ...changes };
+          await putAccount(updated);
+          setAccounts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+        } else {
+          const updated: Investment = { ...item.investment, ...changes };
+          await putInvestmentsBulk([updated]);
+          setInvestments((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
+        }
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save the bank.');
+        return false;
+      }
+    },
+    [],
+  );
+
   const handleDeleteInvestment = useCallback(
     async (investment: Investment) => {
       setActionError('');
@@ -1046,6 +1245,19 @@ export default function App({
           ...prev.filter((i) => !restored.some((old) => old.id === i.id)),
           ...restored,
         ]);
+      } else if (
+        entry.kind === 'deposit-step' &&
+        entry.previousInvestments &&
+        entry.savedInvestment
+      ) {
+        const [previous] = entry.previousInvestments;
+        const removed = entry.createdTransactionIds ?? [];
+        await saveDepositStep(entry.savedInvestment, previous, { remove: removed });
+        setTransactions((prev) => prev.filter((t) => !removed.includes(t.id)));
+        setInvestments((prev) => prev.map((i) => (i.id === previous.id ? previous : i)));
+      } else if (entry.kind === 'delete-institution' && entry.previousInstitution) {
+        await putInstitution(entry.previousInstitution);
+        setInstitutions((prev) => sortInstitutions([...prev, entry.previousInstitution!]));
       } else if (entry.kind === 'change-budgets') {
         const restored = entry.previousBudgets ?? [];
         const created = entry.createdBudgetIds ?? [];
@@ -1075,13 +1287,14 @@ export default function App({
     }
   }, [undoEntry, dismissUndo]);
 
-  const handleOpenNewAccount = useCallback(() => {
+  const handleOpenNewAccount = useCallback((institutionId = '') => {
     setAccountDrawerMode('create');
     setAccountInitialDraft({
       name: '',
       type: 'bank',
       color: nextAccountColor(accounts),
       openingBalanceInput: '',
+      institutionId,
       note: '',
     });
     setActionError('');
@@ -1097,6 +1310,7 @@ export default function App({
         type: account.type,
         color: accountColorOf(account),
         openingBalanceInput: minorToInputString(account.openingBalanceMinor, settings.currency),
+        institutionId: account.institutionId ?? '',
         note: account.note ?? '',
       });
       setActionError('');
@@ -1112,6 +1326,7 @@ export default function App({
       type: AccountType;
       color: AccountColor;
       openingBalanceMinor: number;
+      institutionId?: string;
       note: string;
     }) => {
       setActionError('');
@@ -1125,6 +1340,7 @@ export default function App({
             type: payload.type,
             color: payload.color,
             openingBalanceMinor: payload.openingBalanceMinor,
+            institutionId: payload.institutionId,
             note: payload.note || undefined,
             archived: existing?.archived ?? false,
             createdAt: existing?.createdAt ?? now,
@@ -1141,6 +1357,7 @@ export default function App({
             type: payload.type,
             color: payload.color,
             openingBalanceMinor: payload.openingBalanceMinor,
+            institutionId: payload.institutionId,
             note: payload.note || undefined,
             archived: false,
             createdAt: now,
@@ -1168,9 +1385,13 @@ export default function App({
       if (goal) {
         return `The goal “${goal.name}” uses this account. Change or delete it under Plan first.`;
       }
+      const deposit = investments.find((i) => i.maturityAccountId === id);
+      if (deposit) {
+        return `The deposit “${deposit.name}” is paid into this account. Edit the deposit first.`;
+      }
       return '';
     },
-    [recurring, goals],
+    [recurring, goals, investments],
   );
 
   const handleArchiveAccount = useCallback(
@@ -1754,6 +1975,7 @@ export default function App({
     setActionError('');
     try {
       await clearAllLedgerData(settings.currency);
+      setInstitutions([]);
       setAccounts([]);
       setCategories([]);
       setTransactions([]);
@@ -1813,6 +2035,42 @@ export default function App({
     ? countTransactionsForAccount(transactions, accountInitialDraft.id)
     : 0;
 
+  const canTrade = activeAccounts.length > 0;
+  const openInstitution =
+    route === 'institutions' && institutions.find((i) => i.id === location.institutionId);
+  const viewAccount = (accountId: string) => {
+    setFilters({ ...DEFAULT_FILTERS, accountId });
+    navigate({ route: 'transactions' });
+  };
+  const confirmDepositInterest = (holding: Holding) =>
+    openMoneySheet({ kind: 'deposit-interest', holding });
+
+  const accountHandlers: AccountHandlers = {
+    onEditAccount: handleOpenEditAccount,
+    onCorrectBalance: (account) => openMoneySheet({ kind: 'balance', account }),
+    onArchiveAccount: (account) => void handleArchiveAccount(account, true),
+    onViewLedger: viewAccount,
+  };
+  const investmentHandlers: InvestmentHandlers = {
+    onEditInvestment: (investment) => openMoneySheet({ kind: 'investment', investment }),
+    onDeleteInvestment: (investment) => void handleDeleteInvestment(investment),
+    onTrade: (type, investment) =>
+      openNewTransaction(type, investment && { investmentId: investment.id }),
+    onAddIncome: (investment) =>
+      openNewTransaction('income', {
+        investmentId: investment.id,
+        categoryId: interestCategoryId ?? '',
+      }),
+    onUpdatePrices: (holdings) => openMoneySheet({ kind: 'prices', holdings }),
+    onEndDeposit: (holding) => openMoneySheet({ kind: 'deposit-end', holding }),
+    onOpenInvestment: (holding) => {
+      const { investment } = holding;
+      if (investment.kind === 'fixed_deposit') openMoneySheet({ kind: 'deposit', holding });
+      else if (holding.entryCount > 0) viewInvestment(investment.id);
+      else openMoneySheet({ kind: 'investment', investment });
+    },
+  };
+
   if (status === 'welcome') {
     return <WelcomeView email={email} onReady={applySnapshot} onSignOut={onSignOut} />;
   }
@@ -1820,6 +2078,7 @@ export default function App({
   return (
     <AppShell
       route={route}
+      title={openInstitution ? openInstitution.name : undefined}
       onNavigate={(next) => navigate({ route: next })}
       onBack={goBack}
       theme={settings.theme}
@@ -1867,6 +2126,7 @@ export default function App({
           owed={owed}
           investments={investments}
           portfolio={portfolio}
+          banks={banks}
           balances={balances}
           currency={settings.currency}
           selectedMonth={selectedMonth}
@@ -1876,16 +2136,17 @@ export default function App({
           onRepeatTransaction={(tx) => void handleRepeatTransaction(tx)}
           onDeleteTransaction={(tx) => void handleDeleteTransaction(tx)}
           onViewAllTransactions={() => navigate({ route: 'transactions' })}
-          onFilterByAccount={(accountId) => {
-            setFilters({ ...DEFAULT_FILTERS, accountId });
-            navigate({ route: 'transactions' });
-          }}
+          onFilterByAccount={viewAccount}
           onFilterByPerson={viewPerson}
           onFilterByInvestment={viewInvestment}
           onOpenInvestments={() => navigate({ route: 'investments' })}
+          onOpenDeposit={investmentHandlers.onOpenInvestment}
+          onOpenBanks={(institutionId) => navigate({ route: 'institutions', institutionId })}
           onManageAccounts={() => navigate({ route: 'accounts' })}
           onOpenPlan={(nextTab) => navigate({ route: 'plan', planTab: nextTab })}
           onRecordRecurring={(rule) => openMoneySheet({ kind: 'record', rule })}
+          onConfirmInterest={confirmDepositInterest}
+          onEndDeposit={investmentHandlers.onEndDeposit}
         />
       ) : route === 'transactions' ? (
         <TransactionsView
@@ -1909,44 +2170,49 @@ export default function App({
       ) : route === 'accounts' ? (
         <AccountsView
           accounts={accounts}
+          institutions={institutions}
           transactions={transactions}
           balances={balances}
           laterBalances={laterBalances}
           currency={settings.currency}
-          onAddAccount={handleOpenNewAccount}
-          onEditAccount={handleOpenEditAccount}
-          onCorrectBalance={(account) => openMoneySheet({ kind: 'balance', account })}
-          onArchiveAccount={(account) => void handleArchiveAccount(account, true)}
+          onAddAccount={() => handleOpenNewAccount()}
+          {...accountHandlers}
           onUnarchiveAccount={(account) => void handleArchiveAccount(account, false)}
-          onViewLedger={(accountId) => {
-            setFilters({ ...DEFAULT_FILTERS, accountId });
-            navigate({ route: 'transactions' });
-          }}
         />
       ) : route === 'investments' ? (
         <InvestmentsView
           portfolio={portfolio}
+          institutions={institutions}
           currency={settings.currency}
-          canTrade={activeAccounts.length > 0}
+          canTrade={canTrade}
+          handlers={investmentHandlers}
           onAdd={() => openMoneySheet({ kind: 'investment' })}
-          onEdit={(investment) => openMoneySheet({ kind: 'investment', investment })}
-          onDelete={(investment) => void handleDeleteInvestment(investment)}
-          onTrade={(type, investment) =>
-            openNewTransaction(type, investment && { investmentId: investment.id })
-          }
-          onAddIncome={(investment) => {
-            const incomeCategories = categories.filter((c) => c.kind === 'income');
-            const category =
-              incomeCategories.find((c) => /dividend|interest|invest/i.test(c.name)) ??
-              incomeCategories.find((c) => /other/i.test(c.name));
-            // With no fitting one it's left open, rather than filed under the category used last.
-            openNewTransaction('income', {
-              investmentId: investment.id,
-              categoryId: category?.id ?? '',
-            });
-          }}
-          onUpdatePrices={(holdings) => openMoneySheet({ kind: 'prices', holdings })}
-          onView={viewInvestment}
+          onConfirmInterest={confirmDepositInterest}
+        />
+      ) : route === 'institutions' ? (
+        <InstitutionsView
+          institutionId={location.institutionId}
+          institutions={institutions}
+          overview={banks}
+          accounts={accounts}
+          investments={investments}
+          transactions={transactions}
+          balances={balances}
+          laterBalances={laterBalances}
+          currency={settings.currency}
+          canTrade={canTrade}
+          errorMessage={actionError}
+          onOpenSheet={() => setActionError('')}
+          onOpen={(institutionId) => navigate({ route: 'institutions', institutionId })}
+          onOpenList={() => navigate({ route: 'institutions' })}
+          onAdd={handleAddInstitution}
+          onRename={handleRenameInstitution}
+          onDelete={(institution) => void handleDeleteInstitution(institution)}
+          onLink={handleLinkInstitution}
+          onAddAccount={handleOpenNewAccount}
+          onAddInvestment={(institutionId) => openMoneySheet({ kind: 'investment', institutionId })}
+          accountHandlers={accountHandlers}
+          investmentHandlers={investmentHandlers}
         />
       ) : route === 'plan' ? (
         <PlanView
@@ -2010,6 +2276,7 @@ export default function App({
           currency={settings.currency}
           theme={settings.theme}
           accounts={accounts}
+          institutions={institutions}
           categories={categories}
           transactions={transactions}
           budgets={budgets}
@@ -2025,6 +2292,7 @@ export default function App({
             void updateSettings({ theme: mode }, `Switched to ${mode} mode`)
           }
           onManageAccounts={() => navigate({ route: 'accounts' })}
+          onManageBanks={() => navigate({ route: 'institutions' })}
           onAddCategory={handleAddCategory}
           onRenameCategory={handleRenameCategory}
           onMergeCategory={handleMergeCategory}
@@ -2083,10 +2351,12 @@ export default function App({
         isOpen={accountDrawerOpen}
         mode={accountDrawerMode}
         initialDraft={accountInitialDraft}
+        institutions={institutions}
         currency={settings.currency}
         linkedTransactionCount={editingAccountLinkedCount}
         errorMessage={actionError}
         onClose={() => setAccountDrawerOpen(false)}
+        onAddInstitution={handleAddInstitution}
         onSave={handleSaveAccount}
         onDelete={accountDrawerMode === 'edit' ? handleDeleteAccount : undefined}
       />
@@ -2125,8 +2395,12 @@ export default function App({
           currency={settings.currency}
           errorMessage={actionError}
           investment={moneySheet.target.investment}
+          institutionId={moneySheet.target.institutionId}
           investments={investments}
+          institutions={institutions}
+          accounts={accounts}
           hasEntries={(portfolio.byId[moneySheet.target.investment?.id ?? '']?.entryCount ?? 0) > 0}
+          onAddInstitution={handleAddInstitution}
           onSave={handleSaveInvestment}
         />
       )}
@@ -2139,6 +2413,47 @@ export default function App({
           errorMessage={actionError}
           holdings={moneySheet.target.holdings}
           onSave={handleUpdatePrices}
+        />
+      )}
+      {moneySheet?.target.kind === 'deposit' && (
+        <DepositSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          holding={moneySheet.target.holding}
+          bankName={nameOf(institutions, moneySheet.target.holding.investment.institutionId)}
+          payoutAccountName={nameOf(accounts, moneySheet.target.holding.investment.maturityAccountId)}
+          canConfirm={canTrade}
+          onConfirmInterest={confirmDepositInterest}
+          onEnd={investmentHandlers.onEndDeposit}
+          onEdit={investmentHandlers.onEditInvestment}
+          onViewEntries={viewInvestment}
+        />
+      )}
+      {moneySheet?.target.kind === 'deposit-interest' && (
+        <RecordInterestSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          errorMessage={actionError}
+          holding={moneySheet.target.holding}
+          accounts={accounts}
+          onRecord={handleRecordInterest}
+        />
+      )}
+      {moneySheet?.target.kind === 'deposit-end' && (
+        <EndDepositSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          errorMessage={actionError}
+          holding={moneySheet.target.holding}
+          accounts={accounts}
+          onRenew={handleRenewDeposit}
+          onCloseDeposit={handleCloseDeposit}
         />
       )}
 

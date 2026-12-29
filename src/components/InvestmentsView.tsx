@@ -1,139 +1,48 @@
-import { AlertTriangle, CircleDollarSign, Coins, Minus, Pencil, Plus, Tag, Trash2 } from 'lucide-react';
-import { INVESTMENT_KIND_LABELS, tracksUnits, type CurrencyCode, type Investment, type TradeType } from '../types';
-import { formatShortDate } from '../lib/dates';
+import { CircleDollarSign, Plus, Tag } from 'lucide-react';
+import type { CurrencyCode, Institution } from '../types';
+import { depositsDue } from '../lib/fixedDeposits';
 import type { Holding, Portfolio } from '../lib/investments';
-import { describeUnits, tradeLabels } from '../lib/investmentText';
 import { formatMinor } from '../lib/money';
+import { DepositsDueCard } from './DepositsDueCard';
 import { EmptyState } from './FeedbackStates';
-import { GainText, InvestmentBadge } from './InvestmentParts';
-import { RowActions, type RowAction } from './RowActions';
+import { GainText } from './InvestmentParts';
+import { InvestmentRow, type InvestmentHandlers } from './InvestmentRow';
 import { btnPrimary, btnSecondary, btnSoft, card, PageHeading, pageClass, SectionBar } from './ui';
 
 export function InvestmentsView({
   portfolio,
+  institutions,
   currency,
   canTrade,
+  handlers,
   onAdd,
-  onEdit,
-  onDelete,
-  onTrade,
-  onAddIncome,
-  onUpdatePrices,
-  onView,
+  onConfirmInterest,
 }: {
   portfolio: Portfolio;
+  institutions: Institution[];
   currency: CurrencyCode;
   /** False until there is an account the money can come from. */
   canTrade: boolean;
+  handlers: InvestmentHandlers;
   onAdd: () => void;
-  onEdit: (investment: Investment) => void;
-  onDelete: (investment: Investment) => void;
-  onTrade: (type: TradeType, investment?: Investment) => void;
-  onAddIncome: (investment: Investment) => void;
-  onUpdatePrices: (holdings: Holding[]) => void;
-  /** Opens History with only this investment's entries. */
-  onView: (investmentId: string) => void;
+  onConfirmInterest: (holding: Holding) => void;
 }) {
   const plain = (minor: number) => formatMinor(minor, currency, { hideCurrency: true });
   const { open, closed } = portfolio;
+  const institutionNames = Object.fromEntries(institutions.map((i) => [i.id, i.name]));
+  // A deposit is worth what is in it, so it has no price to look up.
+  const priced = open.filter((h) => h.investment.kind !== 'fixed_deposit');
 
-  const renderRow = (holding: Holding) => {
-    const { investment, held } = holding;
-    const labels = tradeLabels(investment.kind);
-    const actions: RowAction[] = [];
-    if (canTrade) {
-      actions.push({
-        label: labels.buy === 'Buy' ? 'Buy' : 'Put money in',
-        icon: Plus,
-        onSelect: () => onTrade('buy', investment),
-      });
-      if (held) {
-        actions.push({
-          label: labels.sell === 'Sell' ? 'Sell' : 'Take money out',
-          icon: Minus,
-          onSelect: () => onTrade('sell', investment),
-        });
-      }
-      actions.push({
-        label: 'Add dividend or interest',
-        icon: Coins,
-        onSelect: () => onAddIncome(investment),
-      });
-    }
-    if (open.includes(holding)) {
-      actions.push({
-        label: tracksUnits(investment.kind) ? 'Update price' : 'Update value',
-        icon: Tag,
-        onSelect: () => onUpdatePrices([holding]),
-      });
-    }
-    actions.push({ label: 'Edit', icon: Pencil, onSelect: () => onEdit(investment) });
-    // Entries need the investment they are about, so only one without any can go.
-    if (holding.entryCount === 0) {
-      actions.push({ label: 'Delete', icon: Trash2, danger: true, onSelect: () => onDelete(investment) });
-    }
-
-    const units = describeUnits(holding, currency);
-    return (
-      <li key={investment.id} className="flex items-center pr-1">
-        <button
-          type="button"
-          onClick={() => (holding.entryCount > 0 ? onView(investment.id) : onEdit(investment))}
-          className="flex-1 min-w-0 pl-4 pr-2 py-3.5 flex items-start gap-3 text-left hover:bg-subtle/60 active:bg-subtle transition-colors"
-        >
-          <InvestmentBadge kind={investment.kind} />
-          <span className="min-w-0 flex-1">
-            <span className="flex flex-col sm:flex-row sm:items-baseline justify-between sm:gap-3">
-              <span className="min-w-0 text-[15px] font-semibold text-ink leading-snug break-words">
-                {investment.name}
-              </span>
-              {held && (
-                <span className="shrink-0 tabular-amount text-[15px] font-semibold text-ink">
-                  {plain(holding.valueMinor)}
-                </span>
-              )}
-            </span>
-            {held && (
-              <GainText gainMinor={holding.gainMinor} costMinor={holding.costMinor} currency={currency} />
-            )}
-            <span className="block text-[13px] text-ink-muted leading-snug">
-              {INVESTMENT_KIND_LABELS[investment.kind]}
-              {units && (
-                <>
-                  {' · '}
-                  <span className="tabular-nums">{units}</span>
-                </>
-              )}
-            </span>
-            {held && (
-              <span className="block text-[13px] text-ink-muted leading-snug">
-                Put in <span className="tabular-nums">{plain(holding.costMinor)}</span>
-                {holding.valuedOn &&
-                  ` · ${tracksUnits(investment.kind) ? 'price' : 'value'} from ${formatShortDate(holding.valuedOn)}`}
-              </span>
-            )}
-            {!held && holding.realizedMinor !== 0 && (
-              <span className="block text-[13px] text-ink-muted leading-snug">
-                Made <span className="tabular-nums">{plain(holding.realizedMinor)}</span> in total
-              </span>
-            )}
-            {investment.note && (
-              <span className="block text-[13px] text-ink-muted leading-snug break-words">
-                {investment.note}
-              </span>
-            )}
-            {holding.oversold && (
-              <span className="mt-1 flex items-start gap-1.5 text-[13px] font-medium text-warning leading-snug">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-                More units were sold than you had. Check the opening balance, or add the missing purchase.
-              </span>
-            )}
-          </span>
-        </button>
-        <RowActions subject={investment.name} actions={actions} alwaysMenu />
-      </li>
-    );
-  };
+  const renderRow = (holding: Holding) => (
+    <InvestmentRow
+      key={holding.investment.id}
+      holding={holding}
+      institutionName={institutionNames[holding.investment.institutionId ?? '']}
+      currency={currency}
+      canTrade={canTrade}
+      handlers={handlers}
+    />
+  );
 
   const extras = [
     { label: 'Gain taken out', value: portfolio.realizedMinor },
@@ -188,21 +97,36 @@ export function InvestmentsView({
             <p className="mt-3 pt-3 border-t border-rule text-[13px] text-ink-muted leading-snug">
               Counted with the latest prices you entered, and kept apart from your net balance.
             </p>
-            {open.length > 0 && (
+            {(priced.length > 0 || (canTrade && open.length > 0)) && (
               <div className="mt-3 grid grid-cols-2 gap-2.5 sm:max-w-md">
                 {canTrade && (
-                  <button type="button" onClick={() => onTrade('buy')} className={`${btnPrimary} !px-2`}>
+                  <button type="button" onClick={() => handlers.onTrade('buy')} className={`${btnPrimary} !px-2`}>
                     <CircleDollarSign className="w-4 h-4 shrink-0 max-[359px]:hidden" aria-hidden="true" />
                     Buy or sell
                   </button>
                 )}
-                <button type="button" onClick={() => onUpdatePrices(open)} className={`${btnSecondary} !px-2`}>
-                  <Tag className="w-4 h-4 shrink-0 max-[359px]:hidden" aria-hidden="true" />
-                  Update prices
-                </button>
+                {priced.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handlers.onUpdatePrices(priced)}
+                    className={`${btnSecondary} !px-2`}
+                  >
+                    <Tag className="w-4 h-4 shrink-0 max-[359px]:hidden" aria-hidden="true" />
+                    Update prices
+                  </button>
+                )}
               </div>
             )}
           </section>
+
+          <DepositsDueCard
+            due={depositsDue(open)}
+            currency={currency}
+            canConfirm={canTrade}
+            onOpen={handlers.onOpenInvestment}
+            onConfirmInterest={onConfirmInterest}
+            onEndDeposit={handlers.onEndDeposit}
+          />
 
           <section aria-labelledby="investment-list-heading">
             <SectionBar
@@ -211,8 +135,9 @@ export function InvestmentsView({
               action={
                 <button type="button" onClick={onAdd} className={btnSoft}>
                   <Plus className="w-4 h-4" aria-hidden="true" />
-                  Add
-                  <span className="sr-only sm:not-sr-only">investment</span>
+                  <span>
+                    Add<span className="sr-only sm:not-sr-only"> investment</span>
+                  </span>
                 </button>
               }
             />
@@ -231,7 +156,9 @@ export function InvestmentsView({
             No longer held
           </h2>
           <p className="pl-1 mb-2.5 text-[13px] text-ink-muted">Sold or paid back, and kept for their history.</p>
-          <ul className={`${card} divide-y divide-rule overflow-hidden`}>{closed.map(renderRow)}</ul>
+          <ul className={`${card} divide-y divide-rule overflow-hidden`}>
+            {closed.map(renderRow)}
+          </ul>
         </section>
       )}
     </div>

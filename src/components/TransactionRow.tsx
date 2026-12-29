@@ -189,7 +189,7 @@ export function TransactionRow({
           <span className="row-span-2 self-center">
             <EntryIcon type={type} categoryName={categoryName} />
           </span>
-          <span className="text-[15px] font-medium text-ink leading-snug line-clamp-2 break-words">
+          <span className="text-[15px] font-medium text-ink leading-snug line-clamp-3 break-words">
             {title}
           </span>
           <span

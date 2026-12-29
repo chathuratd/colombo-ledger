@@ -12,6 +12,7 @@ import {
   Sun,
   Trash2,
   Upload,
+  Landmark,
   Wallet,
   type LucideIcon,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import {
   type Category,
   type CategoryKind,
   type CurrencyCode,
+  type Institution,
   type Investment,
   type Person,
   type RecurringRule,
@@ -405,6 +407,7 @@ export function SettingsView({
   currency,
   theme,
   accounts,
+  institutions,
   categories,
   transactions,
   budgets,
@@ -416,6 +419,7 @@ export function SettingsView({
   onCurrencyChange,
   onThemeChange,
   onManageAccounts,
+  onManageBanks,
   onAddCategory,
   onRenameCategory,
   onMergeCategory,
@@ -430,6 +434,7 @@ export function SettingsView({
   currency: CurrencyCode;
   theme: ThemeMode;
   accounts: Account[];
+  institutions: Institution[];
   categories: Category[];
   transactions: Transaction[];
   budgets: Budget[];
@@ -441,7 +446,7 @@ export function SettingsView({
   onCurrencyChange: (code: CurrencyCode) => void;
   onThemeChange: (mode: ThemeMode) => void;
   onManageAccounts: () => void;
-  /** These resolve to false when saving failed. */
+  onManageBanks: () => void;
   onAddCategory: (name: string, kind: CategoryKind) => Promise<boolean>;
   onRenameCategory: (id: string, name: string) => Promise<boolean>;
   onMergeCategory: (fromId: string, intoId: string) => Promise<boolean>;
@@ -511,6 +516,7 @@ export function SettingsView({
     downloadTextFile(
       `colombo-ledger-backup-${toLocalIsoDate()}.json`,
       serializeBackupJson({
+        institutions,
         accounts,
         categories,
         transactions,
@@ -620,12 +626,18 @@ export function SettingsView({
         {signOutError && <FieldError>{signOutError}</FieldError>}
       </section>
 
-      <section aria-label="Accounts" className={`md:hidden ${card} overflow-hidden`}>
+      <section aria-label="Accounts and banks" className={`md:hidden ${card} divide-y divide-rule overflow-hidden`}>
         <SettingsRow
           icon={Wallet}
           title="Accounts"
           description={`${activeAccountCount} ${activeAccountCount === 1 ? 'account' : 'accounts'}`}
           onClick={onManageAccounts}
+        />
+        <SettingsRow
+          icon={Landmark}
+          title="Banks and companies"
+          description={institutions.length === 0 ? 'None added yet' : `${institutions.length} added`}
+          onClick={onManageBanks}
         />
       </section>
 
@@ -856,6 +868,7 @@ export function SettingsView({
               This replaces everything in this ledger and can’t be undone. The backup contains:
             </p>
             <ul className="text-[15px] text-ink space-y-1">
+              <li>{target.backup.data.institutions.length} banks and companies</li>
               <li>{target.backup.data.accounts.length} accounts</li>
               <li>{target.backup.data.transactions.length} entries</li>
               <li>{target.backup.data.budgets.length} budgets</li>

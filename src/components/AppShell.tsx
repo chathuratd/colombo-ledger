@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   BarChart3,
   House,
+  Landmark,
   Mic,
   Moon,
   Plus,
@@ -28,6 +29,7 @@ const NAV_ITEMS: NavItem[] = [
   { route: 'transactions', label: 'History', icon: ReceiptText },
   { route: 'accounts', label: 'Accounts', icon: Wallet },
   { route: 'investments', label: 'Investments', icon: Sprout },
+  { route: 'institutions', label: 'Banks', icon: Landmark },
   { route: 'plan', label: 'Plan', icon: Target },
   { route: 'reports', label: 'Reports', icon: BarChart3 },
   { route: 'settings', label: 'Settings', icon: Settings },
@@ -39,13 +41,14 @@ const TABS_BEFORE_ADD = [navItem('overview'), navItem('transactions')];
 const TABS_AFTER_ADD = [navItem('plan'), navItem('reports')];
 
 /** Pages without a tab of their own get a back arrow in the phone app bar. */
-const SECONDARY_ROUTES: AppRoute[] = ['accounts', 'investments', 'settings'];
+const SECONDARY_ROUTES: AppRoute[] = ['accounts', 'investments', 'institutions', 'settings'];
 
 const railItem =
   'w-full min-h-14 lg:min-h-12 px-1 lg:px-3 rounded-2xl flex flex-col lg:flex-row items-center justify-center lg:justify-start gap-1 lg:gap-3 text-xs lg:text-sm transition-colors';
 
 export function AppShell({
   route,
+  title,
   onNavigate,
   onBack,
   theme,
@@ -55,6 +58,8 @@ export function AppShell({
   children,
 }: {
   route: AppRoute;
+  /** In place of the page's name, for one item of a list. */
+  title?: string;
   onNavigate: (route: AppRoute) => void;
   onBack: () => void;
   theme: ThemeMode;
@@ -194,7 +199,7 @@ export function AppShell({
               aria-hidden={route !== 'overview'}
               className="font-display text-xl font-semibold tracking-tight text-ink truncate"
             >
-              {route === 'overview' ? 'Colombo Ledger' : navItem(route).label}
+              {title ?? (route === 'overview' ? 'Colombo Ledger' : navItem(route).label)}
             </p>
           </div>
           <div className="flex items-center shrink-0">

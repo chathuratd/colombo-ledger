@@ -2,6 +2,20 @@ export type CurrencyCode = 'LKR' | 'USD' | 'EUR' | 'GBP' | 'INR' | 'SGD' | 'AUD'
 
 export type AccountType = 'cash' | 'bank' | 'card' | 'wallet';
 
+/** A bank, broker or fund company. It can hold accounts, cards, deposits and any investment. */
+export interface Institution {
+  id: string;
+  name: string;
+  note?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type FdTermUnit = 'days' | 'months' | 'years';
+export type FdInterestMethod = 'simple' | 'compound';
+export type FdInterestPayout = 'at_maturity' | 'monthly' | 'quarterly' | 'annually';
+export type FdRenewalMode = 'manual' | 'auto_principal' | 'auto_principal_interest';
+
 /** Palette names; the shades for light and dark mode are in index.css. */
 export type AccountColor =
   | 'blue'
@@ -35,6 +49,7 @@ export type AppRoute =
   | 'transactions'
   | 'accounts'
   | 'investments'
+  | 'institutions'
   | 'plan'
   | 'reports'
   | 'settings';
@@ -51,6 +66,8 @@ export interface Account {
   note?: string;
   /** Kept for its history, but no longer offered for new entries. */
   archived: boolean;
+  /** The bank it is with. Cash has none. */
+  institutionId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -82,6 +99,32 @@ export interface Investment {
   /** ISO calendar date the price or value is from. */
   valuedOn?: string;
   note?: string;
+  /** The bank or company it is with. */
+  institutionId?: string;
+  /** Fixed deposit only: annual interest rate in basis points (12.50% = 1250). */
+  interestRateBps?: number;
+  /** Fixed deposit only: tax taken off the interest before it is paid, in basis points. */
+  interestTaxBps?: number;
+  /** Fixed deposit only: interest up to this day has been recorded, or marked as recorded. */
+  interestPaidTo?: string;
+  /** Fixed deposit only: numeric length of the deposit term. */
+  termValue?: number;
+  /** Fixed deposit only: unit for termValue. */
+  termUnit?: FdTermUnit;
+  /** Fixed deposit only: ISO calendar date YYYY-MM-DD when the current term began. */
+  startDate?: string;
+  /** Fixed deposit only: ISO calendar date YYYY-MM-DD when the current term matures. */
+  maturityDate?: string;
+  /** Fixed deposit only: whether interest is paid out, or added to the deposit where it earns more. */
+  interestMethod?: FdInterestMethod;
+  /** Fixed deposit only: how often interest is paid out or added. */
+  interestPayout?: FdInterestPayout;
+  /** Fixed deposit only: how many days before maturityDate to bring it up. */
+  reminderDaysBefore?: number;
+  /** Fixed deposit only: what the bank does on maturityDate. The person still confirms it. */
+  renewalMode?: FdRenewalMode;
+  /** Fixed deposit only: the account interest and the deposit are paid into. */
+  maturityAccountId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -146,6 +189,7 @@ export interface AccountDraft {
   type: AccountType;
   color: AccountColor;
   openingBalanceInput: string;
+  institutionId: string;
   note: string;
 }
 
@@ -225,6 +269,8 @@ export interface UndoEntry {
     | 'delete-person'
     | 'delete-investment'
     | 'update-investments'
+    | 'delete-institution'
+    | 'deposit-step'
     | 'change-budgets'
     | 'delete-recurring'
     | 'delete-goal'
@@ -234,6 +280,10 @@ export interface UndoEntry {
   previousAccount?: Account;
   previousPerson?: Person;
   previousInvestments?: Investment[];
+  previousInstitution?: Institution;
+  /** For 'deposit-step': the deposit as it was saved, and the entries that went with it. */
+  savedInvestment?: Investment;
+  createdTransactionIds?: string[];
   /** For 'change-budgets': what to put back, and what to take away. */
   previousBudgets?: Budget[];
   createdBudgetIds?: string[];
@@ -334,6 +384,26 @@ export const INVESTMENT_KIND_LABELS: Record<InvestmentKind, string> = {
   fixed_deposit: 'Fixed deposit',
   other: 'Other',
 };
+
+export const FD_TERM_UNIT_LABELS: Record<FdTermUnit, string> = {
+  days: 'Days',
+  months: 'Months',
+  years: 'Years',
+};
+
+export const FD_INTEREST_METHODS: FdInterestMethod[] = ['simple', 'compound'];
+export const FD_INTEREST_PAYOUTS: FdInterestPayout[] = ['at_maturity', 'monthly', 'quarterly', 'annually'];
+
+export const FD_RENEWAL_MODE_LABELS: Record<FdRenewalMode, string> = {
+  manual: 'I’ll decide then',
+  auto_principal: 'It renews, and pays me the interest',
+  auto_principal_interest: 'It renews with its interest',
+};
+
+/** Everything but cash can be with a bank or company. */
+export function accountSupportsInstitution(type: AccountType): boolean {
+  return type !== 'cash';
+}
 
 export function isOwedType(type: string): type is OwedType {
   return type === 'gave' || type === 'got';

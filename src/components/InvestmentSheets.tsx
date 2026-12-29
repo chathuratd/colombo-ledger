@@ -1,15 +1,31 @@
 import { useRef, useState } from 'react';
 import {
   CURRENCIES,
+  FD_RENEWAL_MODE_LABELS,
   INVESTMENT_KIND_LABELS,
   tracksUnits,
+  type Account,
+  type FdRenewalMode,
+  type Institution,
   type Investment,
   type InvestmentKind,
 } from '../types';
-import { formatShortDate, toLocalIsoDate } from '../lib/dates';
+import { formatShortDate, isCalendarDate, shiftIsoDate, toLocalIsoDate } from '../lib/dates';
+import {
+  addTerm,
+  bpsToInputString,
+  DEFAULT_REMINDER_DAYS,
+  estimateInterest,
+  INTEREST_PLANS,
+  interestPlanOf,
+  parseRateToBps,
+  termBetween,
+  type Term,
+} from '../lib/fixedDeposits';
 import { withNewValue, type Holding } from '../lib/investments';
 import { priceDateProblem } from '../lib/investmentText';
 import { formatMinor, minorToInputString, parseMoneyToMinor } from '../lib/money';
+import { diffDaysIso } from '../lib/planning';
 import {
   formatUnitPrice,
   formatUnits,
@@ -17,17 +33,47 @@ import {
   scaledToInputString,
   valueOfUnits,
 } from '../lib/units';
+import { ChipPicker } from './ChipPicker';
 import { GainText } from './InvestmentParts';
 import { amountPlaceholder, SheetActions, type PlanSheetProps } from './PlanSheets';
 import { Sheet } from './Sheet';
-import { Field, FieldError, type FieldControlProps } from './ui';
+import { Field, FieldError, Segmented, type FieldControlProps } from './ui';
 
 export type InvestmentPayload = Pick<
   Investment,
-  'name' | 'kind' | 'openingUnitsE4' | 'openingCostMinor' | 'unitPriceE4' | 'gainMinor' | 'valuedOn' | 'note'
+  | 'name'
+  | 'kind'
+  | 'openingUnitsE4'
+  | 'openingCostMinor'
+  | 'unitPriceE4'
+  | 'gainMinor'
+  | 'valuedOn'
+  | 'note'
+  | 'institutionId'
+  | 'interestRateBps'
+  | 'termValue'
+  | 'termUnit'
+  | 'startDate'
+  | 'maturityDate'
+  | 'interestMethod'
+  | 'interestPayout'
+  | 'interestTaxBps'
+  | 'interestPaidTo'
+  | 'reminderDaysBefore'
+  | 'renewalMode'
+  | 'maturityAccountId'
 > & { id?: string };
 
 const KINDS = Object.keys(INVESTMENT_KIND_LABELS) as InvestmentKind[];
+const RENEWAL_MODES = Object.keys(FD_RENEWAL_MODE_LABELS) as FdRenewalMode[];
+
+/** The usual terms, one tap away. Any other is set by its last day. */
+const TERMS: Array<{ value: string; label: string; term: Term }> = [
+  { value: '3 months', label: '3 months', term: { value: 3, unit: 'months' } },
+  { value: '6 months', label: '6 months', term: { value: 6, unit: 'months' } },
+  { value: '12 months', label: '1 year', term: { value: 12, unit: 'months' } },
+  { value: '24 months', label: '2 years', term: { value: 24, unit: 'months' } },
+];
 
 const NAME_EXAMPLES: Record<InvestmentKind, string> = {
   unit_trust: 'e.g. Growth fund',
@@ -68,20 +114,35 @@ export function InvestmentSheet({
   currency,
   errorMessage,
   investment,
+  institutionId = '',
   investments,
+  institutions,
+  accounts,
   hasEntries,
+  onAddInstitution,
   onSave,
 }: PlanSheetProps & {
   investment?: Investment;
+  /** The bank or company a new one starts with. */
+  institutionId?: string;
   investments: Investment[];
+  institutions: Institution[];
+  accounts: Account[];
   /** Its entries have units or not, so it can't change between kinds with and without them. */
   hasEntries: boolean;
+  onAddInstitution: (name: string) => Promise<string | null>;
   onSave: (payload: InvestmentPayload) => Promise<boolean>;
 }) {
   const nameRef = useRef<HTMLInputElement>(null);
+  const today = toLocalIsoDate();
+  // One archived later still shows while it is the one chosen.
+  const payoutAccounts = accounts.filter(
+    (a) => !a.archived || a.id === investment?.maturityAccountId,
+  );
   const [initial] = useState(() => ({
     name: investment?.name ?? '',
     kind: investment?.kind ?? ('unit_trust' as InvestmentKind),
+    institutionId: investment ? (investment.institutionId ?? '') : institutionId,
     unitsInput: investment?.openingUnitsE4 ? scaledToInputString(investment.openingUnitsE4) : '',
     costInput:
       investment && (investment.openingCostMinor > 0 || investment.openingUnitsE4 > 0)
@@ -89,16 +150,54 @@ export function InvestmentSheet({
         : '',
     nowInput: '',
     note: investment?.note ?? '',
+    // Fixed deposits only
+    keptInput:
+      investment?.kind === 'fixed_deposit' && investment.gainMinor > 0
+        ? minorToInputString(investment.gainMinor, currency)
+        : '',
+    rateInput:
+      investment?.interestRateBps === undefined ? '' : bpsToInputString(investment.interestRateBps),
+    taxInput:
+      investment?.interestTaxBps === undefined ? '' : bpsToInputString(investment.interestTaxBps),
+    plan: interestPlanOf(investment ?? {}).id,
+    startDate: investment?.startDate ?? '',
+    maturityDate: investment?.maturityDate ?? '',
+    renewalMode: investment?.renewalMode ?? ('manual' as FdRenewalMode),
+    reminderDays: String(investment?.reminderDaysBefore ?? DEFAULT_REMINDER_DAYS),
+    maturityAccountId: investment?.maturityAccountId ?? '',
   }));
   const [form, setForm] = useState(initial);
-  const [errors, setErrors] = useState<Partial<Record<'name' | 'units' | 'cost' | 'now', string>>>({});
+  const [errors, setErrors] = useState<
+    Partial<
+      Record<
+        'name' | 'units' | 'cost' | 'now' | 'kept' | 'rate' | 'tax' | 'start' | 'maturity' | 'reminder',
+        string
+      >
+    >
+  >({});
   const [saving, setSaving] = useState(false);
 
   const hasUnits = tracksUnits(form.kind);
+  const isFd = form.kind === 'fixed_deposit';
   const code = CURRENCIES[currency].code;
   const update = (patch: Partial<typeof form>, clears?: keyof typeof errors) => {
     setForm((prev) => ({ ...prev, ...patch }));
     if (clears) setErrors((prev) => ({ ...prev, [clears]: undefined }));
+  };
+
+  const term = termBetween(form.startDate, form.maturityDate);
+  const chosenTerm = term?.unit === 'months' ? `${term.value} months` : '';
+  // Moving the start keeps a usual term as long as it was.
+  const changeStart = (startDate: string) => {
+    const usual = TERMS.find((t) => t.value === chosenTerm);
+    const maturityDate = usual && addTerm(startDate, usual.term);
+    update({ startDate, ...(maturityDate && { maturityDate }) }, 'start');
+    setErrors((prev) => ({ ...prev, maturity: undefined }));
+  };
+  const chooseTerm = (value: string) => {
+    const startDate = isCalendarDate(form.startDate) ? form.startDate : today;
+    update({ startDate, maturityDate: addTerm(startDate, TERMS.find((t) => t.value === value)!.term) });
+    setErrors((prev) => ({ ...prev, start: undefined, maturity: undefined }));
   };
 
   // Every figure is optional, so a blank one reads as "not given".
@@ -107,7 +206,7 @@ export function InvestmentSheet({
   const price =
     hasUnits && form.nowInput.trim() ? parseScaled(form.nowInput, 'the price', { allowZero: true }) : null;
   const value =
-    !hasUnits && form.nowInput.trim()
+    !hasUnits && !isFd && form.nowInput.trim()
       ? parseMoneyToMinor(form.nowInput, currency, { allowZero: true })
       : null;
   const worthMinor = hasUnits
@@ -119,6 +218,24 @@ export function InvestmentSheet({
       : null;
   // Without a cost, what they are worth now is the best starting point there is.
   const costMinor = cost?.ok ? cost.minor : cost === null ? worthMinor : null;
+
+  const plan = INTEREST_PLANS.find((p) => p.id === form.plan)!;
+  const rate = isFd && form.rateInput.trim() ? parseRateToBps(form.rateInput) : null;
+  const tax = isFd && form.taxInput.trim() ? parseRateToBps(form.taxInput, 100) : null;
+  const kept =
+    isFd && form.keptInput.trim()
+      ? parseMoneyToMinor(form.keptInput, currency, { allowZero: true })
+      : null;
+  const termInterest =
+    term && rate?.ok && costMinor && tax?.ok !== false
+      ? estimateInterest(
+          costMinor + (kept?.ok ? kept.minor : 0),
+          rate.bps,
+          diffDaysIso(form.startDate, form.maturityDate),
+          plan,
+          tax?.bps,
+        ).netMinor
+      : 0;
 
   async function submit() {
     const name = form.name.trim();
@@ -138,6 +255,22 @@ export function InvestmentSheet({
     }
     if (price && !price.ok) next.now = price.error;
     if (value && !value.ok) next.now = value.error;
+
+    const reminder = Number(form.reminderDays.trim() || '0');
+    if (isFd) {
+      if (kept && !kept.ok) next.kept = kept.error;
+      if (rate && !rate.ok) next.rate = rate.error;
+      if (tax && !tax.ok) next.tax = tax.error;
+      if (form.startDate && !isCalendarDate(form.startDate)) next.start = 'Choose a valid date.';
+      if (form.maturityDate && !isCalendarDate(form.maturityDate)) next.maturity = 'Choose a valid date.';
+      else if (form.maturityDate && form.startDate && form.maturityDate <= form.startDate) {
+        next.maturity = 'Choose a day after it started.';
+      }
+      if (!Number.isInteger(reminder) || reminder < 0 || reminder > 366) {
+        next.reminder = 'Use 0 to 366 days.';
+      }
+    }
+
     if (Object.values(next).some(Boolean)) {
       setErrors(next);
       return;
@@ -150,12 +283,35 @@ export function InvestmentSheet({
       id: investment?.id,
       name,
       kind: form.kind,
+      institutionId: form.institutionId || undefined,
       openingUnitsE4: units?.ok ? units.scaled : 0,
       openingCostMinor,
       unitPriceE4: hasUnits ? (price?.ok ? price.scaled : investment?.unitPriceE4) : undefined,
-      gainMinor: hasUnits ? 0 : value?.ok ? value.minor - openingCostMinor : (investment?.gainMinor ?? 0),
+      gainMinor: hasUnits
+        ? 0
+        : isFd
+          ? kept?.ok
+            ? kept.minor
+            : 0
+          : value?.ok
+            ? value.minor - openingCostMinor
+            : (investment?.gainMinor ?? 0),
       valuedOn: isValued ? toLocalIsoDate() : investment?.valuedOn,
       note: form.note.trim() || undefined,
+      ...(isFd && {
+        interestRateBps: rate?.ok ? rate.bps : undefined,
+        interestTaxBps: tax?.ok ? tax.bps : undefined,
+        interestMethod: plan.method,
+        interestPayout: plan.payout,
+        interestPaidTo: investment?.interestPaidTo,
+        termValue: term?.value,
+        termUnit: term?.unit,
+        startDate: form.startDate || undefined,
+        maturityDate: form.maturityDate || undefined,
+        reminderDaysBefore: reminder,
+        renewalMode: form.renewalMode,
+        maturityAccountId: form.maturityAccountId || undefined,
+      }),
     });
     setSaving(false);
     if (saved) onClose();
@@ -221,6 +377,18 @@ export function InvestmentSheet({
         )}
       </Field>
 
+      <ChipPicker
+        label={isFd ? 'Bank (optional)' : 'Bank or company (optional)'}
+        noun={isFd ? 'bank' : 'company'}
+        placeholder={isFd ? 'e.g. HNB' : 'e.g. NDB Wealth'}
+        optional
+        items={institutions}
+        recentIds={[]}
+        value={form.institutionId}
+        onChange={(institutionId) => update({ institutionId })}
+        onCreate={onAddInstitution}
+      />
+
       <fieldset className="space-y-3">
         <legend className="text-[15px] font-semibold text-ink">Opening balance (optional)</legend>
         <p className="!mt-1 text-[13px] text-ink-muted leading-snug">
@@ -262,8 +430,8 @@ export function InvestmentSheet({
             />
           )}
         </Field>
-        {/* A saved one has "Update price", which also keeps the date. */}
-        {!investment && (
+        {/* A saved one has "Update price", which also keeps the date. A deposit is worth what is in it. */}
+        {!investment && !isFd && (
           <Field
             label={hasUnits ? `Price of one unit now (${code})` : `Worth now (${code})`}
             error={errors.now}
@@ -290,6 +458,156 @@ export function InvestmentSheet({
           </p>
         )}
       </fieldset>
+
+      {isFd && (
+        <>
+          <fieldset className="space-y-3">
+            <legend className="text-[15px] font-semibold text-ink">Interest and term (optional)</legend>
+            <p className="!mt-1 text-[13px] text-ink-muted leading-snug">
+              Used to work out the interest and tell you when it’s due. You confirm every amount.
+            </p>
+            {investment && investment.gainMinor !== 0 && (
+              <Field
+                label={`Interest kept in it (${code})`}
+                error={errors.kept}
+                hint="From earlier terms that renewed with their interest. It earns interest too."
+              >
+                {(control) => (
+                  <NumberInput
+                    control={control}
+                    value={form.keptInput}
+                    placeholder={amountPlaceholder(currency)}
+                    onChange={(keptInput) => update({ keptInput }, 'kept')}
+                  />
+                )}
+              </Field>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Rate a year (%)" error={errors.rate}>
+                {(control) => (
+                  <NumberInput
+                    control={control}
+                    value={form.rateInput}
+                    placeholder="e.g. 9.5"
+                    onChange={(rateInput) => update({ rateInput }, 'rate')}
+                  />
+                )}
+              </Field>
+              <Field label="Tax on interest (%)" error={errors.tax}>
+                {(control) => (
+                  <NumberInput
+                    control={control}
+                    value={form.taxInput}
+                    placeholder="None"
+                    onChange={(taxInput) => update({ taxInput }, 'tax')}
+                  />
+                )}
+              </Field>
+            </div>
+            <Field
+              label="Interest is"
+              hint={
+                plan.method === 'compound'
+                  ? 'It stays in the deposit and earns interest too, until maturity.'
+                  : undefined
+              }
+            >
+              {(control) => (
+                <select {...control} value={form.plan} onChange={(e) => update({ plan: e.target.value })}>
+                  {INTEREST_PLANS.map(({ id, label }) => (
+                    <option key={id} value={id}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </Field>
+            <div className="space-y-1.5">
+              <p className="text-[13px] font-semibold text-ink-secondary">Term</p>
+              <Segmented fitLabels label="Term" options={TERMS} value={chosenTerm} onChange={chooseTerm} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Started" error={errors.start}>
+                {(control) => (
+                  <input
+                    {...control}
+                    type="date"
+                    value={form.startDate}
+                    onChange={(e) => changeStart(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label="Matures" error={errors.maturity}>
+                {(control) => (
+                  <input
+                    {...control}
+                    type="date"
+                    min={isCalendarDate(form.startDate) ? shiftIsoDate(form.startDate, 1) : undefined}
+                    value={form.maturityDate}
+                    onChange={(e) => update({ maturityDate: e.target.value }, 'maturity')}
+                  />
+                )}
+              </Field>
+            </div>
+            {termInterest > 0 && (
+              <p role="status" className="text-sm text-ink bg-subtle p-3.5 rounded-2xl leading-relaxed">
+                About <span className="tabular-nums font-semibold">{formatMinor(termInterest, currency)}</span>{' '}
+                of interest over the term{tax?.ok && tax.bps > 0 ? ', after tax' : ''}.
+              </p>
+            )}
+          </fieldset>
+
+          <fieldset className="space-y-3">
+            <legend className="text-[15px] font-semibold text-ink">At maturity (optional)</legend>
+            <Field label="What the bank does">
+              {(control) => (
+                <select
+                  {...control}
+                  value={form.renewalMode}
+                  onChange={(e) => update({ renewalMode: e.target.value as FdRenewalMode })}
+                >
+                  {RENEWAL_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {FD_RENEWAL_MODE_LABELS[mode]}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </Field>
+            <div className="grid grid-cols-2 gap-3 items-end">
+              <Field label="Money goes to">
+                {(control) => (
+                  <select
+                    {...control}
+                    value={form.maturityAccountId}
+                    onChange={(e) => update({ maturityAccountId: e.target.value })}
+                  >
+                    <option value="">Ask me</option>
+                    {payoutAccounts.map((account) => (
+                      <option key={account.id} value={account.id}>
+                        {account.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </Field>
+              <Field label="Remind days before" error={errors.reminder}>
+                {({ className, ...control }) => (
+                  <input
+                    {...control}
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={form.reminderDays}
+                    onChange={(e) => update({ reminderDays: e.target.value }, 'reminder')}
+                    className={`${className} tabular-amount`}
+                  />
+                )}
+              </Field>
+            </div>
+          </fieldset>
+        </>
+      )}
 
       <Field label="Note (optional)">
         {(control) => (

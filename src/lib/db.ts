@@ -4,6 +4,7 @@ import type {
   Budget,
   Category,
   CurrencyCode,
+  Institution,
   Investment,
   Person,
   RecurringRule,
@@ -16,6 +17,7 @@ import {
   budgetRow,
   categoryRow,
   goalRow,
+  institutionRow,
   investmentRow,
   personRow,
   prepareForUpload,
@@ -32,6 +34,7 @@ export interface LedgerSnapshot extends LedgerData {
 }
 
 type Table =
+  | 'institutions'
   | 'accounts'
   | 'categories'
   | 'transactions'
@@ -45,13 +48,14 @@ type Table =
 
 /** The SQL files haven't all been run. Only the project's owner can fix it, so say exactly how. */
 export const SCHEMA_ERROR =
-  'Your database needs an update before the app can open. In Supabase, open the SQL Editor and run the files in supabase/migrations that you haven’t run yet, oldest first. Nothing in your ledger is lost.';
+  'Your database needs an update first. In Supabase, open the SQL Editor and run the files in supabase/migrations that you haven’t run yet, oldest first. Nothing in your ledger is lost.';
 
 function describeError(error: { message: string; code?: string }): string {
   if (isConnectionError(error.message)) return CONNECTION_ERROR;
   switch (error.code) {
     case '42P01':
     case '42703':
+    case '42883':
     case 'PGRST202':
     case 'PGRST204':
     case 'PGRST205':
@@ -102,6 +106,10 @@ function remove(table: Table, ...ids: string[]): Promise<void> {
   return write(requireSupabase().from(table).delete().in('id', ids));
 }
 
+export const putInstitution = (institution: Institution) =>
+  upsert('institutions', [institutionRow.to(institution)]);
+export const deleteInstitutionRecord = (id: string) => remove('institutions', id);
+
 export const putAccount = (account: Account) => upsert('accounts', [accountRow.to(account)]);
 export const deleteAccountRecord = (id: string) => remove('accounts', id);
 
@@ -116,6 +124,26 @@ export async function putInvestmentsBulk(items: Investment[]): Promise<void> {
   if (items.length > 0) await upsert('investments', items.map(investmentRow.to));
 }
 export const deleteInvestmentRecord = (id: string) => remove('investments', id);
+
+/**
+ * Moves a deposit on and adds its entries, together. Undo is the same step backwards, removing them.
+ * Fails if another device got there first.
+ */
+export function saveDepositStep(
+  previous: Investment,
+  next: Investment,
+  { add = [], remove: removeIds = [] }: { add?: Transaction[]; remove?: string[] },
+): Promise<void> {
+  return write(
+    requireSupabase().rpc('save_deposit_step', {
+      p_investment: investmentRow.to(next),
+      p_maturity_date: investmentRow.to(previous).maturity_date,
+      p_interest_paid_to: investmentRow.to(previous).interest_paid_to,
+      p_add: add.map(transactionRow.to),
+      p_remove: removeIds,
+    }),
+  );
+}
 
 export const putCategory = (category: Category) => upsert('categories', [categoryRow.to(category)]);
 /** The database removes the category's budgets with it. */
@@ -263,6 +291,7 @@ function toSnapshot(data: LedgerData, currency: CurrencyCode): LedgerSnapshot {
 export async function loadLedger(): Promise<LedgerSnapshot | null> {
   const [
     user,
+    institutions,
     accounts,
     categories,
     transactions,
@@ -273,6 +302,7 @@ export async function loadLedger(): Promise<LedgerSnapshot | null> {
     investments,
   ] = await Promise.all([
     requireSupabase().auth.getUser(),
+    readAll<Parameters<typeof institutionRow.from>[0]>('institutions'),
     readAll<Parameters<typeof accountRow.from>[0]>('accounts'),
     readAll<Parameters<typeof categoryRow.from>[0]>('categories'),
     readAll<Parameters<typeof transactionRow.from>[0]>('transactions'),
@@ -288,6 +318,7 @@ export async function loadLedger(): Promise<LedgerSnapshot | null> {
   if (!savedPreferences.ledger_ready && accounts.length === 0 && categories.length === 0) return null;
   return toSnapshot(
     {
+      institutions: institutions.map(institutionRow.from),
       accounts: accounts.map(accountRow.from),
       categories: categories.map(categoryRow.from),
       transactions: transactions.map(transactionRow.from),
@@ -338,6 +369,7 @@ export async function startLedger(
 export async function clearAllLedgerData(currency: CurrencyCode): Promise<void> {
   await replaceLedger(
     {
+      institutions: [],
       accounts: [],
       categories: [],
       transactions: [],
