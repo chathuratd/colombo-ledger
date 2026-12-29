@@ -4,6 +4,7 @@ import type {
   Budget,
   Category,
   CurrencyCode,
+  Institution,
   Investment,
   Person,
   RecurringRule,
@@ -16,6 +17,7 @@ import {
   budgetRow,
   categoryRow,
   goalRow,
+  institutionRow,
   investmentRow,
   personRow,
   prepareForUpload,
@@ -32,6 +34,7 @@ export interface LedgerSnapshot extends LedgerData {
 }
 
 type Table =
+  | 'institutions'
   | 'accounts'
   | 'categories'
   | 'transactions'
@@ -101,6 +104,10 @@ function remove(table: Table, ...ids: string[]): Promise<void> {
   // Row-level security limits this to the signed-in user's own rows.
   return write(requireSupabase().from(table).delete().in('id', ids));
 }
+
+export const putInstitution = (institution: Institution) =>
+  upsert('institutions', [institutionRow.to(institution)]);
+export const deleteInstitutionRecord = (id: string) => remove('institutions', id);
 
 export const putAccount = (account: Account) => upsert('accounts', [accountRow.to(account)]);
 export const deleteAccountRecord = (id: string) => remove('accounts', id);
@@ -263,6 +270,7 @@ function toSnapshot(data: LedgerData, currency: CurrencyCode): LedgerSnapshot {
 export async function loadLedger(): Promise<LedgerSnapshot | null> {
   const [
     user,
+    institutions,
     accounts,
     categories,
     transactions,
@@ -273,6 +281,7 @@ export async function loadLedger(): Promise<LedgerSnapshot | null> {
     investments,
   ] = await Promise.all([
     requireSupabase().auth.getUser(),
+    readAll<Parameters<typeof institutionRow.from>[0]>('institutions'),
     readAll<Parameters<typeof accountRow.from>[0]>('accounts'),
     readAll<Parameters<typeof categoryRow.from>[0]>('categories'),
     readAll<Parameters<typeof transactionRow.from>[0]>('transactions'),
@@ -288,6 +297,7 @@ export async function loadLedger(): Promise<LedgerSnapshot | null> {
   if (!savedPreferences.ledger_ready && accounts.length === 0 && categories.length === 0) return null;
   return toSnapshot(
     {
+      institutions: institutions.map(institutionRow.from),
       accounts: accounts.map(accountRow.from),
       categories: categories.map(categoryRow.from),
       transactions: transactions.map(transactionRow.from),
@@ -338,6 +348,7 @@ export async function startLedger(
 export async function clearAllLedgerData(currency: CurrencyCode): Promise<void> {
   await replaceLedger(
     {
+      institutions: [],
       accounts: [],
       categories: [],
       transactions: [],

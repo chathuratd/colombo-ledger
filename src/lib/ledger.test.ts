@@ -217,7 +217,7 @@ test('validateTransactionDraft prevents missing amounts and same-account transfe
   assert.equal(validExpense.amountMinor, 85000);
 
   const badAcc = validateAccountDraft(
-    { name: '   ', type: 'bank', color: 'blue', openingBalanceInput: 'abc', note: '' },
+    { name: '   ', type: 'bank', color: 'blue', openingBalanceInput: 'abc', institutionId: '', note: '' },
     'LKR',
   );
   assert.ok(badAcc.errors.name);

@@ -2,19 +2,27 @@ import type {
   Account,
   Budget,
   Category,
+  Institution,
   Investment,
   Person,
   RecurringRule,
   SavingsGoal,
   Transaction,
 } from '../types';
-import { isOwedType, isTradeType, tracksUnits } from '../types';
+import {
+  accountSupportsInstitution,
+  institutionKindForInvestment,
+  isOwedType,
+  isTradeType,
+  tracksUnits,
+} from '../types';
 import { accountColorOf } from './accountColors';
 import { isCalendarDate } from './dates';
 import { dueDayOf } from './planning';
 
 /** Everything in a ledger except settings. */
 export interface LedgerData {
+  institutions: Institution[];
   accounts: Account[];
   categories: Category[];
   transactions: Transaction[];
@@ -29,6 +37,15 @@ export interface LedgerData {
 
 type Nullable<T> = T | null;
 
+export interface InstitutionRow {
+  id: string;
+  name: string;
+  kind: Institution['kind'];
+  note: Nullable<string>;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AccountRow {
   id: string;
   name: string;
@@ -37,6 +54,7 @@ export interface AccountRow {
   opening_balance_minor: number;
   note: Nullable<string>;
   archived: boolean;
+  institution_id: Nullable<string>;
   created_at: string;
   updated_at: string;
 }
@@ -60,6 +78,17 @@ export interface InvestmentRow {
   gain_minor: number;
   valued_on: Nullable<string>;
   note: Nullable<string>;
+  institution_id: Nullable<string>;
+  interest_rate_bps: Nullable<number>;
+  term_value: Nullable<number>;
+  term_unit: Nullable<Investment['termUnit']>;
+  start_date: Nullable<string>;
+  maturity_date: Nullable<string>;
+  interest_method: Nullable<Investment['interestMethod']>;
+  interest_payout: Nullable<Investment['interestPayout']>;
+  reminder_days_before: Nullable<number>;
+  renewal_mode: Nullable<Investment['renewalMode']>;
+  maturity_account_id: Nullable<string>;
   created_at: string;
   updated_at: string;
 }
@@ -137,6 +166,25 @@ function timestamp(value: unknown): string {
 const orNull = (value: string | undefined): Nullable<string> => value || null;
 const orUndefined = (value: Nullable<string>): string | undefined => value ?? undefined;
 
+export const institutionRow = {
+  to: (i: Institution): InstitutionRow => ({
+    id: i.id,
+    name: i.name,
+    kind: i.kind,
+    note: orNull(i.note),
+    created_at: timestamp(i.createdAt),
+    updated_at: timestamp(i.updatedAt),
+  }),
+  from: (r: InstitutionRow): Institution => ({
+    id: r.id,
+    name: r.name,
+    kind: r.kind,
+    note: orUndefined(r.note),
+    createdAt: timestamp(r.created_at),
+    updatedAt: timestamp(r.updated_at),
+  }),
+};
+
 export const accountRow = {
   to: (a: Account): AccountRow => ({
     id: a.id,
@@ -146,6 +194,7 @@ export const accountRow = {
     opening_balance_minor: a.openingBalanceMinor,
     note: orNull(a.note),
     archived: Boolean(a.archived),
+    institution_id: accountSupportsInstitution(a.type) ? orNull(a.institutionId) : null,
     created_at: timestamp(a.createdAt),
     updated_at: timestamp(a.updatedAt),
   }),
@@ -157,6 +206,7 @@ export const accountRow = {
     openingBalanceMinor: r.opening_balance_minor,
     note: orUndefined(r.note),
     archived: r.archived,
+    institutionId: orUndefined(r.institution_id),
     createdAt: timestamp(r.created_at),
     updatedAt: timestamp(r.updated_at),
   }),
@@ -183,19 +233,34 @@ export const personRow = {
 
 export const investmentRow = {
   // Clears what doesn't belong to the kind, which the database would refuse.
-  to: (i: Investment): InvestmentRow => ({
-    id: i.id,
-    name: i.name,
-    kind: i.kind,
-    opening_units: tracksUnits(i.kind) ? i.openingUnitsE4 : 0,
-    opening_cost_minor: i.openingCostMinor,
-    unit_price: tracksUnits(i.kind) ? (i.unitPriceE4 ?? null) : null,
-    gain_minor: tracksUnits(i.kind) ? 0 : i.gainMinor,
-    valued_on: orNull(i.valuedOn),
-    note: orNull(i.note),
-    created_at: timestamp(i.createdAt),
-    updated_at: timestamp(i.updatedAt),
-  }),
+  to: (i: Investment): InvestmentRow => {
+    const isFd = i.kind === 'fixed_deposit';
+    const hasTerm = isFd && i.termValue !== undefined && i.termUnit !== undefined;
+    return {
+      id: i.id,
+      name: i.name,
+      kind: i.kind,
+      opening_units: tracksUnits(i.kind) ? i.openingUnitsE4 : 0,
+      opening_cost_minor: i.openingCostMinor,
+      unit_price: tracksUnits(i.kind) ? (i.unitPriceE4 ?? null) : null,
+      gain_minor: tracksUnits(i.kind) ? 0 : i.gainMinor,
+      valued_on: orNull(i.valuedOn),
+      note: orNull(i.note),
+      institution_id: orNull(i.institutionId),
+      interest_rate_bps: isFd ? (i.interestRateBps ?? null) : null,
+      term_value: hasTerm ? (i.termValue ?? null) : null,
+      term_unit: hasTerm ? (i.termUnit ?? null) : null,
+      start_date: isFd ? orNull(i.startDate) : null,
+      maturity_date: isFd ? orNull(i.maturityDate) : null,
+      interest_method: isFd ? (i.interestMethod ?? null) : null,
+      interest_payout: isFd ? (i.interestPayout ?? null) : null,
+      reminder_days_before: isFd ? (i.reminderDaysBefore ?? null) : null,
+      renewal_mode: isFd ? (i.renewalMode ?? null) : null,
+      maturity_account_id: isFd ? orNull(i.maturityAccountId) : null,
+      created_at: timestamp(i.createdAt),
+      updated_at: timestamp(i.updatedAt),
+    };
+  },
   from: (r: InvestmentRow): Investment => ({
     id: r.id,
     name: r.name,
@@ -206,6 +271,17 @@ export const investmentRow = {
     gainMinor: r.gain_minor,
     valuedOn: orUndefined(r.valued_on),
     note: orUndefined(r.note),
+    institutionId: orUndefined(r.institution_id),
+    interestRateBps: r.interest_rate_bps ?? undefined,
+    termValue: r.term_value ?? undefined,
+    termUnit: r.term_unit ?? undefined,
+    startDate: orUndefined(r.start_date),
+    maturityDate: orUndefined(r.maturity_date),
+    interestMethod: r.interest_method ?? undefined,
+    interestPayout: r.interest_payout ?? undefined,
+    reminderDaysBefore: r.reminder_days_before ?? undefined,
+    renewalMode: r.renewal_mode ?? undefined,
+    maturityAccountId: orUndefined(r.maturity_account_id),
     createdAt: timestamp(r.created_at),
     updatedAt: timestamp(r.updated_at),
   }),
@@ -347,6 +423,7 @@ export const goalRow = {
 /** The payload of the replace_ledger database function. */
 export function toLedgerPayload(data: LedgerData) {
   return {
+    institutions: data.institutions.map(institutionRow.to),
     accounts: data.accounts.map(accountRow.to),
     categories: data.categories.map(categoryRow.to),
     transactions: data.transactions.map(transactionRow.to),
@@ -365,6 +442,12 @@ export function toLedgerPayload(data: LedgerData) {
  */
 export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped: string[] } {
   const skipped: string[] = [];
+  const institutionById = new Map(data.institutions.map((i) => [i.id, i]));
+  const knownInstitution = (id: string | undefined, expectedKind: Institution['kind']) => {
+    if (!id) return undefined;
+    const found = institutionById.get(id);
+    return found && found.kind === expectedKind ? id : undefined;
+  };
   const accountIds = new Set(data.accounts.map((a) => a.id));
   const categoryIds = new Set(data.categories.map((c) => c.id));
   const personIds = new Set(data.people.map((p) => p.id));
@@ -418,10 +501,14 @@ export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped:
   return {
     skipped,
     data: {
+      institutions: data.institutions,
       accounts: data.accounts.map((a) => ({
         ...a,
         color: accountColorOf(a),
         archived: Boolean(a.archived),
+        institutionId: accountSupportsInstitution(a.type)
+          ? knownInstitution(a.institutionId, 'bank')
+          : undefined,
       })),
       categories: data.categories,
       transactions: transactions.map((t) => ({
@@ -437,10 +524,45 @@ export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped:
         lastPostedDate: isCalendarDate(r.lastPostedDate) ? r.lastPostedDate : undefined,
       })),
       people: data.people,
-      investments: data.investments.map((i) => ({
-        ...i,
-        valuedOn: isCalendarDate(i.valuedOn) ? i.valuedOn : undefined,
-      })),
+      investments: data.investments.map((i) => {
+        const expectedKind = institutionKindForInvestment(i.kind);
+        const institutionId = knownInstitution(i.institutionId, expectedKind);
+        if (i.kind !== 'fixed_deposit') {
+          return {
+            ...i,
+            valuedOn: isCalendarDate(i.valuedOn) ? i.valuedOn : undefined,
+            institutionId,
+            interestRateBps: undefined,
+            termValue: undefined,
+            termUnit: undefined,
+            startDate: undefined,
+            maturityDate: undefined,
+            interestMethod: undefined,
+            interestPayout: undefined,
+            reminderDaysBefore: undefined,
+            renewalMode: undefined,
+            maturityAccountId: undefined,
+          };
+        }
+        const startDate = isCalendarDate(i.startDate) ? i.startDate : undefined;
+        const rawMaturity = isCalendarDate(i.maturityDate) ? i.maturityDate : undefined;
+        const maturityDate =
+          startDate && rawMaturity && rawMaturity < startDate ? undefined : rawMaturity;
+        const hasTerm = i.termValue !== undefined && i.termUnit !== undefined;
+        return {
+          ...i,
+          valuedOn: isCalendarDate(i.valuedOn) ? i.valuedOn : undefined,
+          institutionId,
+          termValue: hasTerm ? i.termValue : undefined,
+          termUnit: hasTerm ? i.termUnit : undefined,
+          startDate,
+          maturityDate,
+          maturityAccountId:
+            i.maturityAccountId && accountIds.has(i.maturityAccountId)
+              ? i.maturityAccountId
+              : undefined,
+        };
+      }),
       goals: data.goals.map((g) => ({
         ...g,
         accountId: g.accountId && accountIds.has(g.accountId) ? g.accountId : undefined,

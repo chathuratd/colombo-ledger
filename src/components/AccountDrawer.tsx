@@ -2,15 +2,19 @@ import { Check, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   ACCOUNT_TYPE_LABELS,
+  accountSupportsInstitution,
   CURRENCIES,
   type AccountColor,
   type AccountDraft,
   type AccountType,
   type CurrencyCode,
+  type Institution,
+  type InstitutionKind,
 } from '../types';
 import { ACCOUNT_COLORS, accountColorVar } from '../lib/accountColors';
 import { validateAccountDraft } from '../lib/ledger';
 import { AccountIcon } from './AccountIcon';
+import { InstitutionPicker } from './InstitutionPicker';
 import { Sheet } from './Sheet';
 import { SignedAmountInput } from './SignedAmountInput';
 import { btnDanger, btnPrimary, btnSecondary, Field, FieldError } from './ui';
@@ -19,27 +23,32 @@ export function AccountDrawer({
   isOpen,
   mode,
   initialDraft,
+  institutions,
   currency,
   linkedTransactionCount,
   errorMessage,
   onClose,
+  onAddInstitution,
   onSave,
   onDelete,
 }: {
   isOpen: boolean;
   mode: 'create' | 'edit';
   initialDraft: AccountDraft;
+  institutions: Institution[];
   currency: CurrencyCode;
   linkedTransactionCount: number;
   /** Shown inside the sheet, because page-level messages sit behind it. */
   errorMessage?: string;
   onClose: () => void;
+  onAddInstitution: (name: string, kind: InstitutionKind) => Promise<string | null>;
   onSave: (payload: {
     id?: string;
     name: string;
     type: AccountType;
     color: AccountColor;
     openingBalanceMinor: number;
+    institutionId?: string;
     note: string;
   }) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
@@ -75,6 +84,9 @@ export function AccountDrawer({
         type: draft.type,
         color: draft.color,
         openingBalanceMinor: validation.openingBalanceMinor,
+        institutionId: accountSupportsInstitution(draft.type)
+          ? draft.institutionId || undefined
+          : undefined,
         note: draft.note.trim(),
       });
     } finally {
@@ -146,7 +158,13 @@ export function AccountDrawer({
               <button
                 key={type}
                 type="button"
-                onClick={() => setDraft({ ...draft, type })}
+                onClick={() =>
+                  setDraft({
+                    ...draft,
+                    type,
+                    institutionId: accountSupportsInstitution(type) ? draft.institutionId : '',
+                  })
+                }
                 aria-pressed={active}
                 className={`min-h-16 rounded-2xl border text-[13px] flex flex-col items-center justify-center gap-1.5 transition-colors ${
                   active
@@ -161,6 +179,18 @@ export function AccountDrawer({
           })}
         </div>
       </div>
+
+      {accountSupportsInstitution(draft.type) && (
+        <InstitutionPicker
+          kind="bank"
+          label={draft.type === 'card' ? 'Bank or issuer (optional)' : 'Bank (optional)'}
+          hint="Groups this with other accounts and fixed deposits at the same bank."
+          institutions={institutions}
+          value={draft.institutionId}
+          onChange={(institutionId) => setDraft({ ...draft, institutionId })}
+          onCreate={onAddInstitution}
+        />
+      )}
 
       <div className="space-y-1.5" role="group" aria-label="Account color">
         <p className="text-[13px] font-semibold text-ink-secondary">Color</p>

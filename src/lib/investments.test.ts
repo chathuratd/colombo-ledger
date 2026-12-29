@@ -275,7 +275,7 @@ describe('saving investments', () => {
   });
 
   it('names entries whose investment is gone, but keeps the dividend', () => {
-    const { data, skipped } = prepareForUpload({ accounts: ACCOUNTS, categories: CATEGORIES, transactions: [entry('buy', 5, 1), { ...entry('income', 5, 1), categoryId: 'c-div' }], budgets: [], recurring: [], goals: [], people: [], investments: [] });
+    const { data, skipped } = prepareForUpload({ institutions: [], accounts: ACCOUNTS, categories: CATEGORIES, transactions: [entry('buy', 5, 1), { ...entry('income', 5, 1), categoryId: 'c-div' }], budgets: [], recurring: [], goals: [], people: [], investments: [] });
     assert.equal(skipped.length, 1);
     assert.match(skipped[0], /investment no longer exists/);
     assert.deepEqual(data.transactions.map((t) => [t.type, t.investmentId]), [['income', undefined]]);

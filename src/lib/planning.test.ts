@@ -216,6 +216,7 @@ describe('portability helpers', () => {
 
   it('validates JSON backup files strictly before restore', () => {
     const json = serializeBackupJson({
+      institutions: [],
       accounts: ACCOUNTS,
       categories: CATEGORIES,
       transactions: TXS,

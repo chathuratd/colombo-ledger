@@ -8,6 +8,7 @@ import {
   Check,
   ChevronRight,
   HandCoins,
+  RefreshCw,
   Sprout,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -25,8 +26,9 @@ import {
   type TransactionType,
 } from '../types';
 import { formatMonthLabel, formatShortDate, toLocalIsoDate } from '../lib/dates';
+import { formatRateBps, getDueFixedDeposits } from '../lib/fixedDeposits';
 import { computeMonthlySummary, computeNetWorth, groupTransactionsByDay } from '../lib/ledger';
-import type { Portfolio } from '../lib/investments';
+import type { Holding, Portfolio } from '../lib/investments';
 import { formatMinor } from '../lib/money';
 import type { PlanTab } from '../lib/navigation';
 import type { OwedSummary } from '../lib/owed';
@@ -79,6 +81,7 @@ export function OverviewView({
   onManageAccounts,
   onOpenPlan,
   onRecordRecurring,
+  onMatureFd,
 }: {
   accounts: Account[];
   categories: Category[];
@@ -106,6 +109,7 @@ export function OverviewView({
   onManageAccounts: () => void;
   onOpenPlan: (tab: PlanTab) => void;
   onRecordRecurring: (rule: RecurringRule) => void;
+  onMatureFd: (holding: Holding) => void;
 }) {
   const [safeOpen, setSafeOpen] = useState(false);
   const activeAccounts = accounts.filter((a) => !a.archived);
@@ -118,6 +122,7 @@ export function OverviewView({
   const monthly = computeMonthlySummary(transactions, selectedMonth);
   const budgetRows = computeBudgetProgress(budgets, transactions, categories, selectedMonth);
   const dueReminders = getDueRecurringRules(recurring);
+  const dueFds = getDueFixedDeposits(portfolio.open, toLocalIsoDate());
   const safe = computeSafeToSpend(
     netWorth.totalMinor,
     recurring,
@@ -136,45 +141,97 @@ export function OverviewView({
       .slice(0, RECENT_LIMIT),
   );
 
-  const billsCard = dueReminders.length > 0 && (
-    <section aria-label="Upcoming bills" className={`${card} border-warning/40 p-4 sm:p-5`}>
-      <div className="flex items-center justify-between gap-2 -mt-2">
-        <h2 className="text-base font-semibold text-ink inline-flex items-center gap-2">
-          <CalendarClock className="w-[18px] h-[18px] text-warning shrink-0" aria-hidden="true" />
-          Upcoming bills
-        </h2>
-        <button type="button" onClick={() => onOpenPlan('recurring')} className={cardLink}>
-          View all
-        </button>
-      </div>
-      <ul className="divide-y divide-rule">
-        {dueReminders.slice(0, 2).map(({ rule, info }) => (
-          <li key={rule.id} className="py-2.5 last:pb-0 flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-[15px] font-medium text-ink leading-snug line-clamp-2">{rule.title}</p>
-              <p className="text-[13px] text-ink-muted">
-                <span
-                  className={`font-semibold ${info.status === 'overdue' ? 'text-expense' : 'text-warning'}`}
-                >
-                  {info.label}
-                </span>
-                {' · '}
-                <span className="tabular-nums">{formatMinor(rule.amountMinor, currency)}</span>
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onRecordRecurring(rule)}
-              aria-label={`Record ${rule.title} as paid`}
-              className={`${btnSoft} shrink-0`}
-            >
-              <Check className="w-4 h-4" aria-hidden="true" />
-              Record
+  const billsCard = (dueReminders.length > 0 || dueFds.length > 0) && (
+    <div className="space-y-4">
+      {dueReminders.length > 0 && (
+        <section aria-label="Upcoming bills" className={`${card} border-warning/40 p-4 sm:p-5`}>
+          <div className="flex items-center justify-between gap-2 -mt-2">
+            <h2 className="text-base font-semibold text-ink inline-flex items-center gap-2">
+              <CalendarClock className="w-[18px] h-[18px] text-warning shrink-0" aria-hidden="true" />
+              Upcoming bills
+            </h2>
+            <button type="button" onClick={() => onOpenPlan('recurring')} className={cardLink}>
+              View all
             </button>
-          </li>
-        ))}
-      </ul>
-    </section>
+          </div>
+          <ul className="divide-y divide-rule">
+            {dueReminders.slice(0, 2).map(({ rule, info }) => (
+              <li key={rule.id} className="py-2.5 last:pb-0 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[15px] font-medium text-ink leading-snug line-clamp-2">{rule.title}</p>
+                  <p className="text-[13px] text-ink-muted">
+                    <span
+                      className={`font-semibold ${info.status === 'overdue' ? 'text-expense' : 'text-warning'}`}
+                    >
+                      {info.label}
+                    </span>
+                    {' · '}
+                    <span className="tabular-nums">{formatMinor(rule.amountMinor, currency)}</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onRecordRecurring(rule)}
+                  aria-label={`Record ${rule.title} as paid`}
+                  className={`${btnSoft} shrink-0`}
+                >
+                  <Check className="w-4 h-4" aria-hidden="true" />
+                  Record
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {dueFds.length > 0 && (
+        <section aria-label="Maturing deposits" className={`${card} border-warning/40 p-4 sm:p-5`}>
+          <div className="flex items-center justify-between gap-2 -mt-2">
+            <h2 className="text-base font-semibold text-ink inline-flex items-center gap-2">
+              <CalendarClock className="w-[18px] h-[18px] text-warning shrink-0" aria-hidden="true" />
+              Maturing deposits
+            </h2>
+            <button type="button" onClick={onOpenInvestments} className={cardLink}>
+              View all
+            </button>
+          </div>
+          <ul className="divide-y divide-rule">
+            {dueFds.slice(0, 2).map((est) => (
+              <li
+                key={est.holding.investment.id}
+                className="py-2.5 last:pb-0 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-[15px] font-medium text-ink leading-snug line-clamp-2">
+                    {est.holding.investment.name}
+                  </p>
+                  <p className="text-[13px] text-ink-muted">
+                    <span
+                      className={`font-semibold ${
+                        est.status === 'matured' ? 'text-expense' : 'text-warning'
+                      }`}
+                    >
+                      {est.statusLabel}
+                    </span>
+                    {' · '}
+                    <span className="tabular-nums">{formatMinor(est.principalMinor, currency)}</span>
+                    {est.holding.investment.interestRateBps !== undefined &&
+                      ` · ${formatRateBps(est.holding.investment.interestRateBps)}`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onMatureFd(est.holding)}
+                  className={`${btnSoft} shrink-0`}
+                >
+                  <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                  Renew
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
   );
 
   return (

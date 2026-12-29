@@ -59,7 +59,17 @@ export async function readLocalLedger(): Promise<LocalLedger | null> {
     if (accounts.length === 0 && transactions.length === 0) return null;
     const currency = settings[0]?.currency;
     return {
-      data: { accounts, categories, transactions, budgets, recurring, goals, people: [], investments: [] },
+      data: {
+        institutions: [],
+        accounts,
+        categories,
+        transactions,
+        budgets,
+        recurring,
+        goals,
+        people: [],
+        investments: [],
+      },
       currency: currency && currency in CURRENCIES ? (currency as CurrencyCode) : DEFAULT_CURRENCY,
     };
   } catch {
