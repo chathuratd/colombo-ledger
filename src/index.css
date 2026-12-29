@@ -1,0 +1,357 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* Native parts (date picker icon, select arrow, scrollbars) follow the theme too. */
+  color-scheme: light;
+  --bg-canvas: #f7f8f7;
+  --bg-sheet: #ffffff;
+  --bg-subtle: #eff2f0;
+  --bg-hover: #e8ecea;
+  --border-rule: #dce1de;
+  --border-strong: #bcc5c0;
+  --text-primary: #111815;
+  --text-secondary: #37433d;
+  --text-muted: #4e5b55;
+  --accent: #0f5c4a;
+  --accent-hover: #0b4739;
+  --accent-soft: #e6f2ee;
+  --accent-ink: #ffffff;
+  --income: #0f5c4a;
+  --income-soft: #e6f2ee;
+  --expense: #b42318;
+  --expense-soft: #fbeae9;
+  --transfer: #1d4ed8;
+  --transfer-soft: #eaf0fd;
+  --warning: #8f5300;
+  --warning-soft: #fdf3e3;
+  --focus-ring: #0f5c4a;
+  --hero-bg: #0d4a3c;
+  --hero-ink: #ffffff;
+  --hero-muted: #c3ddd4;
+  --hero-border: #0d4a3c;
+  /* Chart marks only (colour-blind-checked pair); text keeps the ink tokens. */
+  --chart-in: #1a8a6e;
+  --chart-out: #d9672b;
+  /* Account strips and icons. Checked for contrast and colour blindness, in this order. */
+  --account-blue: #3b72b8;
+  --account-ochre: #a37a12;
+  --account-violet: #7560bd;
+  --account-clay: #b8622f;
+  --account-teal: #009099;
+  --account-rose: #ad3f63;
+  --account-olive: #7a9130;
+  --account-plum: #964a8c;
+  --app-bar-height: 3.5rem;
+  --tab-bar-height: 4rem;
+}
+
+.dark {
+  color-scheme: dark;
+  --bg-canvas: #0e1210;
+  --bg-sheet: #161c19;
+  --bg-subtle: #1d2521;
+  --bg-hover: #242e29;
+  --border-rule: #28322d;
+  --border-strong: #3a4740;
+  --text-primary: #edf2ef;
+  --text-secondary: #cbd5cf;
+  --text-muted: #a2b0a9;
+  --accent: #4ec6a5;
+  --accent-hover: #6ad3b6;
+  --accent-soft: #132e26;
+  --accent-ink: #0b120f;
+  --income: #4ec6a5;
+  --income-soft: #132e26;
+  --expense: #f98074;
+  --expense-soft: #311917;
+  --transfer: #7aa7ff;
+  --transfer-soft: #162238;
+  --warning: #f2be5c;
+  --warning-soft: #2e2412;
+  --focus-ring: #4ec6a5;
+  --hero-bg: #12302a;
+  --hero-ink: #f1f7f4;
+  --hero-muted: #a9c9be;
+  --hero-border: #23483f;
+  --chart-in: #2fa586;
+  --chart-out: #d97a3a;
+  --account-blue: #5b93d8;
+  --account-ochre: #b8902c;
+  --account-violet: #9680dc;
+  --account-clay: #cf7d49;
+  --account-teal: #1fa5ab;
+  --account-rose: #d86d83;
+  --account-olive: #86a045;
+  --account-plum: #bd70b3;
+}
+
+@theme inline {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Sinhala", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-canvas: var(--bg-canvas);
+  --color-sheet: var(--bg-sheet);
+  --color-subtle: var(--bg-subtle);
+  --color-hover: var(--bg-hover);
+  --color-rule: var(--border-rule);
+  --color-rule-strong: var(--border-strong);
+  --color-ink: var(--text-primary);
+  --color-ink-secondary: var(--text-secondary);
+  --color-ink-muted: var(--text-muted);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-income: var(--income);
+  --color-income-soft: var(--income-soft);
+  --color-expense: var(--expense);
+  --color-expense-soft: var(--expense-soft);
+  --color-transfer: var(--transfer);
+  --color-transfer-soft: var(--transfer-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-hero: var(--hero-bg);
+  --color-hero-ink: var(--hero-ink);
+  --color-hero-muted: var(--hero-muted);
+  --color-hero-border: var(--hero-border);
+  --color-chart-in: var(--chart-in);
+  --color-chart-out: var(--chart-out);
+}
+
+html {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  /* Keep keyboard focus clear of the sticky app bar and tab bar. */
+  scroll-padding-top: calc(var(--app-bar-height) + env(safe-area-inset-top, 0px) + 0.75rem);
+  scroll-padding-bottom: calc(var(--tab-bar-height) + env(safe-area-inset-bottom, 0px) + 1.5rem);
+}
+
+/* `clip` (not `hidden`) so the page never becomes a second scroll container. */
+body {
+  min-height: 100dvh;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  overflow-x: clip;
+}
+
+@media (min-width: 768px) {
+  html {
+    scroll-padding-top: 1rem;
+    scroll-padding-bottom: 1rem;
+    scrollbar-gutter: stable;
+  }
+}
+
+/* The page behind an open sheet must not scroll. */
+html:has(dialog[open]) {
+  overflow: hidden;
+}
+
+button,
+a,
+select,
+summary,
+label,
+input {
+  touch-action: manipulation;
+}
+
+button:not(:disabled),
+select:not(:disabled),
+summary {
+  cursor: pointer;
+}
+
+/* Native date controls size themselves on iOS; keep them inside their column. */
+input[type="date"] {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 0;
+  text-align: left;
+}
+
+input[type="search"]::-webkit-search-cancel-button {
+  display: none;
+}
+
+.dark body {
+  letter-spacing: 0.005em;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+.tabular-amount {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Safe-area padding utilities for notched devices and home gesture bars */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* Bottom sheet (phone) / drawer or dialog (tablet and up). See components/Sheet.tsx */
+.sheet-dialog::backdrop {
+  background-color: rgb(6 12 10 / 0.56);
+  animation: fade-in 200ms ease-out;
+}
+
+.sheet-dialog[data-closing]::backdrop {
+  opacity: 0;
+  transition: opacity 140ms ease-in;
+}
+
+.sheet-panel {
+  animation: sheet-in-up 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  /* --keyboard-inset is only non-zero where the keyboard overlays the page (iOS). */
+  margin-bottom: var(--keyboard-inset, 0px);
+  max-height: calc(100dvh - var(--keyboard-inset, 0px) - max(1.25rem, env(safe-area-inset-top, 0px)));
+}
+
+@media (min-width: 768px) {
+  .sheet-panel {
+    max-height: calc(100dvh - 3rem);
+    animation: fade-in-scale 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .sheet-panel[data-variant="side"] {
+    max-height: 100dvh;
+    animation: drawer-in-right 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+.sheet-handle {
+  width: 2.25rem;
+  height: 0.25rem;
+  border-radius: 9999px;
+  background-color: var(--border-strong);
+  margin: 0.625rem auto 0;
+}
+
+/* Android lifts fixed bars above the keyboard; free that space while typing on a page.
+   Inputs in a sheet don't count: closing it must be able to return focus to the bar. */
+@media (max-width: 767px) and (pointer: coarse) {
+  html:has(main input:not([type="date"], [type="file"], dialog input):focus) .mobile-tab-bar {
+    display: none;
+  }
+}
+
+/* Prevent accidental horizontal overflow from wide elements */
+#root {
+  overflow-x: clip;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* These take focus from code, so screen readers start there; a ring would be noise. */
+#main-content:focus-visible,
+.sheet-panel:focus-visible,
+.chart-bar-group:focus-visible {
+  outline: none;
+}
+
+.chart-bar-group:focus-visible .chart-bar-bg {
+  stroke: var(--focus-ring);
+  stroke-width: 2;
+}
+
+@keyframes toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.undo-progress-bar {
+  transform-origin: left center;
+  animation: toast-progress 8s linear forwards;
+}
+
+@keyframes toast-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-toast {
+  animation: toast-in-up 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes drawer-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes sheet-in-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes fade-in-scale {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .undo-progress-bar {
+    animation: none;
+  }
+}

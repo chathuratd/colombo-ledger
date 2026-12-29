@@ -1,0 +1,6 @@
+{
+  "name": "Colombo Ledger",
+  "description": "Fast, private personal money tracker with accounts, categories, and voice-ready ledger workflows.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

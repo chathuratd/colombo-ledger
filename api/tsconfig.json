@@ -1,0 +1,5 @@
+{
+  // Vercel only converts these files to JavaScript. The main tsconfig.json checks their types.
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "types": [] }
+}

@@ -1,0 +1,132 @@
+# Colombo Ledger
+
+A personal money tracker for phones and computers: accounts, budgets, bills, money owed, goals,
+investments, reports and voice entry. Data is kept in your own [Supabase](https://supabase.com) project.
+
+## Run locally
+
+**You need:** Node.js 22.18 or newer, and a Supabase project.
+
+1. Install dependencies:
+
+   ```
+   npm install
+   ```
+
+2. Copy `.env.example` to `.env.local` and fill it in. Git ignores `.env.local`.
+
+   | Name | What it is | Secret? |
+   | --- | --- | --- |
+   | `VITE_SUPABASE_URL` | Your project's URL, `https://<project-ref>.supabase.co` | No |
+   | `VITE_SUPABASE_PUBLISHABLE_KEY` | Your project's publishable key | No |
+   | `GEMINI_API_KEY` | Needed for voice entry only | **Yes** |
+   | `GEMINI_TRANSCRIBE_MODEL`, `GEMINI_TEXT_MODEL` | Optional, to use other Gemini models | No |
+   | `SUPABASE_DB_PASSWORD` | Optional, for the Supabase CLI only. The app never reads it | **Yes** |
+
+   Anything that starts with `VITE_` ends up in the browser, so never give a secret a name like that,
+   and never use the `service_role` or secret key in this app.
+
+3. Create the tables. See [Database](#database).
+
+4. Start the app, then open http://localhost:3000:
+
+   ```
+   npm run dev
+   ```
+
+Restart the app after changing `.env.local`. `npm run build` copies the two `VITE_` values into the
+build, so set them before building.
+
+## Put it online
+
+The project is set up for both Vercel ([`vercel.json`](vercel.json)) and Netlify
+([`netlify.toml`](netlify.toml)). Both read the build settings from those files, so leave the build
+settings on their site as they are.
+
+1. Run the SQL files first. See [Database](#database).
+2. Create the project: import it from GitHub, GitLab or Bitbucket on the host's site, or run
+   `npx vercel link` or `npx netlify-cli init` in this folder.
+3. Add `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` and `GEMINI_API_KEY` to the project's
+   environment variables. Mark only `GEMINI_API_KEY` as secret: the other two are meant to be in the
+   browser, and Netlify stops a build that contains a value marked secret. Don't add
+   `SUPABASE_DB_PASSWORD`.
+4. Deploy from the host's site, or with `npx vercel --prod` or `npx netlify-cli deploy --build --prod`.
+   The two `VITE_` values are built into the site, so every change to them needs a new deploy.
+5. In Supabase, under Authentication, URL Configuration, set the Site URL to the site's address and add
+   that address to the redirect URLs, along with `http://localhost:3000` if you still run it locally.
+
+Anyone who can open the site can try to sign up, and everyone signed in uses your Gemini key. If the
+ledger is only for you, create your account and then turn off new sign-ups in Supabase under
+Authentication.
+
+| File | What it's for |
+| --- | --- |
+| `server/voice.ts` | Voice entry. The same code runs everywhere |
+| `api/voice/parse.ts` | Runs it on Vercel |
+| `netlify/functions/voice-parse.ts` | Runs it on Netlify |
+| `server.ts` | Runs the whole app on your computer, or on a host that keeps a Node server running (`npm run build`, then `npm start` with `NODE_ENV=production`) |
+
+## Database
+
+The schema lives in SQL files in [`supabase/migrations`](supabase/migrations). Every table has row-level
+security, so each user sees only their own rows. Amounts are `bigint` minor units (LKR 1,250.50 is
+`125050`).
+
+Create the tables in **one** of these ways:
+
+- **In the browser:** open the SQL Editor in your Supabase project, then paste in and run each migration
+  file once, oldest first:
+  1. `20261228170000_create_ledger.sql` creates the tables.
+  2. `20261228220000_owed_archive_merge.sql` adds money owed, archived accounts and merging categories.
+  3. `20261229090000_investments.sql` adds investments, such as unit trusts, shares and fixed deposits.
+- **With the Supabase CLI**, which reads `SUPABASE_DB_PASSWORD` from your terminal's environment:
+
+  ```
+  supabase init
+  supabase login
+  supabase link --project-ref <project-ref>
+  supabase db push --remote
+  ```
+
+The CLI doesn't know about SQL you ran in the SQL Editor, and would try to run it again.
+
+If the app says your database needs an update, run the files you haven't run yet. Running them doesn't
+remove anything from your ledger.
+
+To change the schema later, add a new file with a later timestamp. Don't edit one that has already run.
+
+## Investments
+
+An investment is either counted in units (unit trusts, shares) or by its value (fixed deposits and the
+rest). Units and unit prices are kept with four decimals, as whole numbers in `bigint` columns.
+
+- **Opening balance:** what you held before you started here. It doesn't touch your accounts.
+- **Buying and selling:** moves money between an account and an investment, and isn't counted as
+  spending or income. Dividends and interest are income.
+- **Prices:** you enter them yourself. Nothing is looked up online.
+- **Gain:** what it's worth now, less the average cost of what you still hold.
+
+## Email sign-in
+
+People sign up with an email address and a password. In Supabase, under Authentication:
+
+- **URL Configuration:** set the Site URL to where the app runs, such as `http://localhost:3000`, and add
+  every other address you use to the redirect URLs. Confirmation and password-reset links go there.
+- **Emails:** Supabase's built-in email is for testing. It only writes to members of your project's team,
+  and only a couple of times an hour. Set up custom SMTP before anyone else signs up.
+
+## Voice entry
+
+Voice entry needs `GEMINI_API_KEY`, and only works for people who are signed in. The server checks the
+sign-in with Supabase before it sends anything to Gemini. A recording stops by itself after three
+minutes, because web hosts limit the size of uploads.
+
+It also takes investments: what you already hold, what you bought or sold, dividends and interest, and
+today's price or value. The app does the sums itself, so Gemini never works out an amount.
+
+## Checks
+
+```
+npm run lint
+npx tsx --test src/lib/*.test.ts
+```

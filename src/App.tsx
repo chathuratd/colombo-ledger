@@ -1,0 +1,2170 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, X } from 'lucide-react';
+import type {
+  Account,
+  AccountColor,
+  AccountDraft,
+  AccountType,
+  AppSettings,
+  BillType,
+  Budget,
+  Category,
+  CategoryKind,
+  CurrencyCode,
+  Investment,
+  InvestmentKind,
+  Person,
+  RecurringFrequency,
+  RecurringRule,
+  SavingsGoal,
+  ThemeMode,
+  Transaction,
+  TransactionDraft,
+  TransactionFilters,
+  TransactionType,
+  UndoEntry,
+} from './types';
+import { DEFAULT_CURRENCY, isOwedType, isTradeType, tracksUnits } from './types';
+import {
+  clearAllLedgerData,
+  deleteAccountRecord,
+  deleteBudgetsBulk,
+  deleteCategoryRecord,
+  deleteGoalRecord,
+  deleteInvestmentRecord,
+  deletePersonRecord,
+  deleteRecurringRecord,
+  deleteTransactionRecord,
+  loadLedger,
+  mergeCategoryRecords,
+  putAccount,
+  putBudgetsBulk,
+  putCategoriesBulk,
+  putCategory,
+  putGoal,
+  putInvestmentsBulk,
+  putPeopleBulk,
+  putPerson,
+  putRecurring,
+  putSettings,
+  putTransaction,
+  putTransactionsBulk,
+  recordRecurring,
+  refreshLedger,
+  resetToSampleData,
+  restoreFullBackup,
+  sortAccountsStable,
+  undoRecordRecurring,
+  type LedgerSnapshot,
+} from './lib/db';
+import { accountColorOf, nextAccountColor } from './lib/accountColors';
+import { formatMonthName, toLocalIsoDate, toMonthKey } from './lib/dates';
+import {
+  applyInvestmentUpdates,
+  computePortfolio,
+  findInvestmentByName,
+  withNamedInvestments,
+  type Holding,
+  type InvestmentUpdate,
+} from './lib/investments';
+import { computeAccountBalances, countTransactionsForAccount } from './lib/ledger';
+import { formatMinor, minorToInputString } from './lib/money';
+import { computeOwedSummary } from './lib/owed';
+import { nextDueDateAfter, planBudgetChange, type BudgetChange } from './lib/planning';
+import { fillTrade, scaledToInputString } from './lib/units';
+import { useAppLocation } from './lib/useAppLocation';
+import {
+  csvCategoryKey,
+  listUnknownCategories,
+  type CsvImportPreview,
+  type FullLedgerBackup,
+} from './lib/portability';
+import { findPersonByName, isInvestmentUpdate } from './lib/voice';
+import { AccountDrawer } from './components/AccountDrawer';
+import { AccountsView } from './components/AccountsView';
+import { AppShell } from './components/AppShell';
+import { BalanceSheet } from './components/BalanceSheet';
+import { ErrorState, LoadingLedgerSkeleton } from './components/FeedbackStates';
+import { InvestmentSheet, PricesSheet, type InvestmentPayload } from './components/InvestmentSheets';
+import { InvestmentsView } from './components/InvestmentsView';
+import { OverviewView } from './components/OverviewView';
+import { RecordBillSheet, type BillRecord, type PersonPayload } from './components/PlanSheets';
+import { PlanView } from './components/PlanView';
+import { ReportsView } from './components/ReportsView';
+import { CREATE_CATEGORY, SettingsView } from './components/SettingsView';
+import { TransactionDrawer } from './components/TransactionDrawer';
+import { TransactionsView } from './components/TransactionsView';
+import { UndoToast } from './components/UndoToast';
+import { WelcomeView } from './components/WelcomeView';
+import { iconBtn } from './components/ui';
+import {
+  VoiceEntrySheet,
+  type ApprovedVoiceItem,
+} from './components/VoiceEntrySheet';
+
+function createId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+const DEFAULT_FILTERS: TransactionFilters = {
+  query: '',
+  type: 'all',
+  accountId: 'all',
+  categoryId: 'all',
+  personId: 'all',
+  investmentId: 'all',
+  month: 'all',
+  sort: 'date-desc',
+};
+
+const DEFAULT_SETTINGS: AppSettings = {
+  id: 'app',
+  currency: DEFAULT_CURRENCY,
+  // index.html applies the saved theme before first paint; start from the same value.
+  theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
+  seeded: true,
+};
+
+const LAST_ACCOUNT_STORAGE_KEY = 'colombo-ledger-last-account';
+/** Also read by the inline script in index.html. */
+const THEME_STORAGE_KEY = 'colombo-ledger-theme';
+
+function readLastAccountId(): string {
+  try {
+    return window.localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeLastAccountId(id: string) {
+  try {
+    if (id) window.localStorage.setItem(LAST_ACCOUNT_STORAGE_KEY, id);
+  } catch {
+    // Ignore storage errors in private browsing.
+  }
+}
+
+/** Coming back to the app after this long picks up changes made on other devices. */
+const REFRESH_AFTER_MS = 60_000;
+
+/** The signed-in app. AuthGate mounts a fresh copy for each user, so nothing carries over. */
+export default function App({
+  email,
+  onSignOut,
+}: {
+  email: string;
+  /** Resolves to an error message, or an empty string when signed out. */
+  onSignOut: () => Promise<string>;
+}) {
+  const [status, setStatus] = useState<'loading' | 'welcome' | 'ready' | 'error'>('loading');
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
+
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [budgets, setBudgets] = useState<Budget[]>([]);
+  const [recurring, setRecurring] = useState<RecurringRule[]>([]);
+  const [goals, setGoals] = useState<SavingsGoal[]>([]);
+  const [people, setPeople] = useState<Person[]>([]);
+  const [investments, setInvestments] = useState<Investment[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+
+  const { location, navigate, goBack } = useAppLocation();
+  const { route, planTab } = location;
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => toMonthKey());
+  const [filters, setFilters] = useState<TransactionFilters>(DEFAULT_FILTERS);
+
+  const [txDrawerOpen, setTxDrawerOpen] = useState(false);
+  const [txDrawerMode, setTxDrawerMode] = useState<'create' | 'edit'>('create');
+  const [txInitialDraft, setTxInitialDraft] = useState<TransactionDraft>({
+    type: 'expense',
+    amountInput: '',
+    accountId: '',
+    toAccountId: '',
+    categoryId: '',
+    personId: '',
+    investmentId: '',
+    unitsInput: '',
+    priceInput: '',
+    date: toLocalIsoDate(),
+    note: '',
+  });
+
+  const [accountDrawerOpen, setAccountDrawerOpen] = useState(false);
+  const [accountDrawerMode, setAccountDrawerMode] = useState<'create' | 'edit'>('create');
+  const [accountInitialDraft, setAccountInitialDraft] = useState<AccountDraft>({
+    name: '',
+    type: 'cash',
+    color: 'ochre',
+    openingBalanceInput: '',
+    note: '',
+  });
+
+  const [voiceOpen, setVoiceOpen] = useState(false);
+
+  // Stays mounted while it animates out; a new id resets the form on each open.
+  const [moneySheet, setMoneySheet] = useState<{
+    id: number;
+    open: boolean;
+    target:
+      | { kind: 'record'; rule: RecurringRule }
+      | { kind: 'balance'; account: Account }
+      | { kind: 'investment'; investment?: Investment }
+      | { kind: 'prices'; holdings: Holding[] };
+  } | null>(null);
+  type MoneySheetTarget = NonNullable<typeof moneySheet>['target'];
+  const openMoneySheet = useCallback((target: MoneySheetTarget) => {
+    setActionError('');
+    setMoneySheet((prev) => ({ id: (prev?.id ?? 0) + 1, open: true, target }));
+  }, []);
+  const closeMoneySheet = useCallback(
+    () => setMoneySheet((prev) => prev && { ...prev, open: false }),
+    [],
+  );
+
+  const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null);
+  const [noticeToast, setNoticeToast] = useState<{ id: string; label: string } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadedAtRef = useRef(0);
+  const applySnapshot = useCallback((snapshot: LedgerSnapshot) => {
+    setAccounts(snapshot.accounts);
+    setCategories(snapshot.categories);
+    setTransactions(snapshot.transactions);
+    setBudgets(snapshot.budgets);
+    setRecurring(snapshot.recurring);
+    setGoals(snapshot.goals);
+    setPeople(snapshot.people);
+    setInvestments(snapshot.investments);
+    setSettings(snapshot.settings);
+    setStatus('ready');
+    loadedAtRef.current = Date.now();
+  }, []);
+
+  const loadData = useCallback(async () => {
+    setStatus('loading');
+    setLoadError('');
+    try {
+      const snapshot = await loadLedger();
+      if (snapshot) applySnapshot(snapshot);
+      else setStatus('welcome');
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to open your ledger.');
+      setStatus('error');
+    }
+  }, [applySnapshot]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    if (status !== 'ready') return;
+    const onVisible = async () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - loadedAtRef.current < REFRESH_AFTER_MS) return;
+      // Never change what is under an open form.
+      const formOpen = () => document.querySelector('dialog[open]') !== null;
+      if (formOpen()) return;
+      try {
+        const snapshot = await refreshLedger();
+        if (snapshot && !formOpen()) applySnapshot(snapshot);
+      } catch {
+        // Offline or a hiccup: keep showing what is already here.
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [status, applySnapshot]);
+
+  // Keep <html class="dark"> in sync with settings.theme.
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', settings.theme === 'dark');
+    // Colour the phone's status bar to match the app bar.
+    const appBarColor = getComputedStyle(document.documentElement).getPropertyValue('--bg-sheet').trim();
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', appBarColor);
+    if (status !== 'ready') return;
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, settings.theme);
+    } catch {
+      // Ignore storage errors in private browsing.
+    }
+  }, [settings.theme, status]);
+
+  const showUndo = useCallback((entry: UndoEntry) => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    setNoticeToast(null);
+    setUndoEntry(entry);
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoEntry(null);
+      undoTimerRef.current = null;
+    }, 8000);
+  }, []);
+
+  const showNotice = useCallback((label: string) => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setUndoEntry(null);
+    setNoticeToast({ id: createId('note'), label });
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNoticeToast(null);
+      noticeTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  const dismissUndo = useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    setUndoEntry(null);
+    setNoticeToast(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
+
+  // Entries dated later wait for their day, so today's figures match what is really there.
+  const todayIso = toLocalIsoDate();
+  const balances = useMemo(
+    () => computeAccountBalances(accounts, transactions, todayIso),
+    [accounts, transactions, todayIso],
+  );
+  const laterBalances = useMemo(
+    () => computeAccountBalances(accounts, transactions, '9999-12-31'),
+    [accounts, transactions],
+  );
+  const activeAccounts = useMemo(() => accounts.filter((a) => !a.archived), [accounts]);
+  const owed = useMemo(
+    () => computeOwedSummary(people, transactions, todayIso),
+    [people, transactions, todayIso],
+  );
+  /** For pickers: whoever has something open comes first. */
+  const peopleByBalance = useMemo(
+    () => [...owed.open, ...owed.settled].map((row) => row.person),
+    [owed],
+  );
+  const personBalances = useMemo(
+    () => Object.fromEntries(owed.open.map((row) => [row.person.id, row.balanceMinor])),
+    [owed],
+  );
+
+  const portfolio = useMemo(
+    () => computePortfolio(investments, transactions, settings.currency, todayIso),
+    [investments, transactions, settings.currency, todayIso],
+  );
+  /** For pickers: the one used last comes first, and the ones no longer held last. */
+  const investmentsByUse = useMemo(() => {
+    const lastUsed = new Map<string, string>();
+    for (const tx of transactions) {
+      if (tx.investmentId && tx.createdAt > (lastUsed.get(tx.investmentId) ?? '')) {
+        lastUsed.set(tx.investmentId, tx.createdAt);
+      }
+    }
+    const usedAt = (holding: Holding) => lastUsed.get(holding.investment.id) ?? '';
+    return [portfolio.open, portfolio.closed].flatMap((holdings) =>
+      [...holdings].sort((a, b) => usedAt(b).localeCompare(usedAt(a))).map((h) => h.investment),
+    );
+  }, [portfolio, transactions]);
+  const holdingFor = useCallback(
+    (investmentId: string, dateIso: string, exceptId?: string): Holding | undefined => {
+      const investment = investments.find((i) => i.id === investmentId);
+      return (
+        investment &&
+        computePortfolio(
+          [investment],
+          transactions.filter((t) => t.id !== exceptId),
+          settings.currency,
+          dateIso,
+        ).byId[investmentId]
+      );
+    },
+    [investments, transactions, settings.currency],
+  );
+
+  const transactionCountByCategory = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const tx of transactions) {
+      if (tx.categoryId) {
+        counts[tx.categoryId] = (counts[tx.categoryId] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [transactions]);
+
+  const recentCategoryIdsByType = useMemo(() => {
+    const expense: string[] = [];
+    const income: string[] = [];
+    const validIds = new Set(categories.map((c) => c.id));
+    const sorted = [...transactions].sort((a, b) => {
+      const cmp = b.date.localeCompare(a.date);
+      return cmp !== 0 ? cmp : b.createdAt.localeCompare(a.createdAt);
+    });
+    for (const tx of sorted) {
+      if (!tx.categoryId || !validIds.has(tx.categoryId)) continue;
+      if (tx.type === 'expense' && expense.length < 4 && !expense.includes(tx.categoryId)) {
+        expense.push(tx.categoryId);
+      } else if (tx.type === 'income' && income.length < 4 && !income.includes(tx.categoryId)) {
+        income.push(tx.categoryId);
+      }
+      if (expense.length >= 4 && income.length >= 4) break;
+    }
+    return { expense, income };
+  }, [transactions, categories]);
+
+  const openNewTransaction = useCallback(
+    (initialType: TransactionType = 'expense', prefill: Partial<TransactionDraft> = {}) => {
+      const remembered = readLastAccountId();
+      const defaultAccount =
+        activeAccounts.find((a) => a.id === remembered)?.id ?? activeAccounts[0]?.id ?? '';
+      const secondAccount = activeAccounts.find((a) => a.id !== defaultAccount)?.id ?? '';
+      const matchingCats = categories.filter((c) =>
+        initialType === 'income' ? c.kind === 'income' : c.kind === 'expense',
+      );
+      const recentList =
+        initialType === 'income'
+          ? recentCategoryIdsByType.income
+          : recentCategoryIdsByType.expense;
+      const smartCategoryId =
+        initialType === 'transfer' || isOwedType(initialType) || isTradeType(initialType)
+          ? ''
+          : recentList.find((id) => matchingCats.some((c) => c.id === id)) ??
+            matchingCats[0]?.id ??
+            '';
+      const draft: TransactionDraft = {
+        type: initialType,
+        amountInput: '',
+        accountId: defaultAccount,
+        toAccountId: initialType === 'transfer' ? secondAccount : '',
+        categoryId: smartCategoryId,
+        personId: '',
+        investmentId: isTradeType(initialType) ? (investmentsByUse[0]?.id ?? '') : '',
+        unitsInput: '',
+        priceInput: '',
+        date: toLocalIsoDate(),
+        note: '',
+        ...prefill,
+      };
+      const holding = portfolio.byId[draft.investmentId];
+      const isPriced =
+        isTradeType(initialType) && holding?.priceE4 && tracksUnits(holding.investment.kind);
+      if (isPriced) draft.priceInput = scaledToInputString(holding.priceE4!);
+      setTxDrawerMode('create');
+      setTxInitialDraft(
+        isPriced ? fillTrade(draft, ['price', 'amount', 'units'], settings.currency) : draft,
+      );
+      setActionError('');
+      setTxDrawerOpen(true);
+    },
+    [
+      activeAccounts,
+      categories,
+      recentCategoryIdsByType,
+      investmentsByUse,
+      portfolio,
+      settings.currency,
+    ],
+  );
+
+  const openEditTransaction = useCallback(
+    (tx: Transaction) => {
+      setTxDrawerMode('edit');
+      const draft: TransactionDraft = {
+        id: tx.id,
+        type: tx.type,
+        amountInput: minorToInputString(tx.amountMinor, settings.currency),
+        accountId: tx.accountId,
+        toAccountId: tx.toAccountId ?? '',
+        categoryId: tx.categoryId ?? '',
+        personId: tx.personId ?? '',
+        investmentId: tx.investmentId ?? '',
+        unitsInput: tx.unitsE4 ? scaledToInputString(tx.unitsE4) : '',
+        priceInput: '',
+        date: tx.date,
+        note: tx.note,
+      };
+      setTxInitialDraft(
+        tx.unitsE4 ? fillTrade(draft, ['amount', 'units', 'price'], settings.currency) : draft,
+      );
+      setActionError('');
+      setTxDrawerOpen(true);
+    },
+    [settings.currency],
+  );
+
+  const handleSaveTransaction = useCallback(
+    async (
+      payload: {
+        id?: string;
+        type: TransactionType;
+        amountMinor: number;
+        accountId: string;
+        toAccountId?: string;
+        categoryId?: string;
+        personId?: string;
+        investmentId?: string;
+        unitsE4?: number;
+        date: string;
+        note: string;
+      },
+      addAnother: boolean,
+    ): Promise<boolean> => {
+      setActionError('');
+      const now = new Date().toISOString();
+      try {
+        if (payload.id) {
+          const previous = transactions.find((t) => t.id === payload.id);
+          const updated: Transaction = {
+            id: payload.id,
+            type: payload.type,
+            amountMinor: payload.amountMinor,
+            accountId: payload.accountId,
+            toAccountId: payload.toAccountId,
+            categoryId: payload.categoryId,
+            personId: payload.personId,
+            investmentId: payload.investmentId,
+            unitsE4: payload.unitsE4,
+            date: payload.date,
+            note: payload.note,
+            source: previous?.source ?? 'manual',
+            createdAt: previous?.createdAt ?? now,
+            updatedAt: now,
+          };
+          await putTransaction(updated);
+          setTransactions((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+          setTxDrawerOpen(false);
+          if (previous) {
+            showUndo({
+              id: createId('undo'),
+              label: 'Entry updated',
+              kind: 'update-transaction',
+              previousTransaction: previous,
+            });
+          }
+        } else {
+          const created: Transaction = {
+            id: createId('tx'),
+            type: payload.type,
+            amountMinor: payload.amountMinor,
+            accountId: payload.accountId,
+            toAccountId: payload.toAccountId,
+            categoryId: payload.categoryId,
+            personId: payload.personId,
+            investmentId: payload.investmentId,
+            unitsE4: payload.unitsE4,
+            date: payload.date,
+            note: payload.note,
+            source: 'manual',
+            createdAt: now,
+            updatedAt: now,
+          };
+          await putTransaction(created);
+          writeLastAccountId(created.accountId);
+          setTransactions((prev) => [created, ...prev]);
+          setSelectedMonth(created.date.slice(0, 7));
+          if (!addAnother) {
+            setTxDrawerOpen(false);
+          }
+          showUndo({
+            id: createId('undo'),
+            label: created.note ? `Added “${created.note}”` : 'Entry added',
+            kind: 'create-transaction',
+            createdTransactionId: created.id,
+          });
+        }
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save transaction.');
+        return false;
+      }
+    },
+    [transactions, showUndo],
+  );
+
+  /** Adds an entry made by the app itself, with Undo. Resolves to false when saving failed. */
+  const addEntry = useCallback(
+    async (
+      entry: Omit<Transaction, 'id' | 'source' | 'createdAt' | 'updatedAt'>,
+      label: string,
+    ): Promise<boolean> => {
+      setActionError('');
+      const now = new Date().toISOString();
+      const created: Transaction = {
+        ...entry,
+        id: createId('tx'),
+        source: 'manual',
+        createdAt: now,
+        updatedAt: now,
+      };
+      try {
+        await putTransaction(created);
+        setTransactions((prev) => [created, ...prev]);
+        setSelectedMonth(created.date.slice(0, 7));
+        showUndo({
+          id: createId('undo'),
+          label,
+          kind: 'create-transaction',
+          createdTransactionId: created.id,
+        });
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save the entry.');
+        return false;
+      }
+    },
+    [showUndo],
+  );
+
+  const repeatingRef = useRef(false);
+  const handleRepeatTransaction = useCallback(
+    async (tx: Transaction) => {
+      const usable = (id?: string) => activeAccounts.some((a) => a.id === id);
+      const isComplete =
+        usable(tx.accountId) &&
+        (tx.type !== 'transfer' || usable(tx.toAccountId)) &&
+        (tx.type === 'transfer' || Boolean(tx.categoryId || tx.personId));
+      if (!isComplete) {
+        // Something it used is archived or missing, or it's about units, whose price has moved on.
+        openNewTransaction(tx.type, {
+          amountInput: minorToInputString(tx.amountMinor, settings.currency),
+          accountId: usable(tx.accountId) ? tx.accountId : '',
+          toAccountId: usable(tx.toAccountId) ? tx.toAccountId : '',
+          categoryId: tx.categoryId ?? '',
+          personId: tx.personId ?? '',
+          investmentId: tx.investmentId ?? '',
+          note: tx.note,
+        });
+        return;
+      }
+      // A double tap must not add it twice.
+      if (repeatingRef.current) return;
+      repeatingRef.current = true;
+      const { type, amountMinor, accountId, toAccountId, categoryId, personId, investmentId, note } = tx;
+      const saved = await addEntry(
+        {
+          type,
+          amountMinor,
+          accountId,
+          toAccountId,
+          categoryId,
+          personId,
+          investmentId,
+          note,
+          date: toLocalIsoDate(),
+        },
+        note ? `Added “${note}” for today` : 'Entry added for today',
+      );
+      repeatingRef.current = false;
+      if (saved) setTxDrawerOpen(false);
+    },
+    [activeAccounts, addEntry, openNewTransaction, settings.currency],
+  );
+
+  const handleCorrectBalance = useCallback(
+    (account: Account, differenceMinor: number, categoryId?: string): Promise<boolean> =>
+      addEntry(
+        {
+          type: differenceMinor < 0 ? 'expense' : 'income',
+          amountMinor: Math.abs(differenceMinor),
+          accountId: account.id,
+          categoryId,
+          date: toLocalIsoDate(),
+          note: 'Balance correction',
+        },
+        `Corrected ${account.name}`,
+      ),
+    [addEntry],
+  );
+
+  /** Finds people by name, and adds the ones that aren't there yet. */
+  const ensurePeople = useCallback(
+    async (names: string[]): Promise<Person[]> => {
+      const now = new Date().toISOString();
+      const added: Person[] = [];
+      for (const name of names) {
+        if (findPersonByName([...people, ...added], name)) continue;
+        added.push({
+          id: createId('per'),
+          name: name.trim(),
+          openingBalanceMinor: 0,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      await putPeopleBulk(added);
+      if (added.length > 0) setPeople((prev) => [...prev, ...added]);
+      return [...people, ...added];
+    },
+    [people],
+  );
+
+  const handleAddPersonByName = useCallback(
+    async (name: string): Promise<string | null> => {
+      setActionError('');
+      try {
+        return findPersonByName(await ensurePeople([name]), name)?.id ?? null;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to add person.');
+        return null;
+      }
+    },
+    [ensurePeople],
+  );
+
+  const handleSavePerson = useCallback(
+    async (payload: PersonPayload): Promise<boolean> => {
+      setActionError('');
+      const now = new Date().toISOString();
+      const existing = people.find((p) => p.id === payload.id);
+      const record: Person = {
+        id: existing?.id ?? createId('per'),
+        name: payload.name,
+        openingBalanceMinor: payload.openingBalanceMinor,
+        note: payload.note,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      try {
+        await putPerson(record);
+        setPeople((prev) =>
+          existing ? prev.map((p) => (p.id === record.id ? record : p)) : [...prev, record],
+        );
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save person.');
+        return false;
+      }
+    },
+    [people],
+  );
+
+  const handleDeletePerson = useCallback(
+    async (person: Person) => {
+      setActionError('');
+      try {
+        await deletePersonRecord(person.id);
+        setPeople((prev) => prev.filter((p) => p.id !== person.id));
+        showUndo({
+          id: createId('undo'),
+          label: `Deleted “${person.name}”`,
+          kind: 'delete-person',
+          previousPerson: person,
+        });
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to delete person.');
+      }
+    },
+    [showUndo],
+  );
+
+  const viewPerson = useCallback(
+    (personId: string) => {
+      setFilters({ ...DEFAULT_FILTERS, personId });
+      navigate({ route: 'transactions' });
+    },
+    [navigate],
+  );
+
+  /** Resolves to the new investment's id, or null when saving failed. */
+  const handleAddInvestmentByName = useCallback(
+    async (name: string, kind: InvestmentKind): Promise<string | null> => {
+      setActionError('');
+      const all = withNamedInvestments(
+        investments,
+        [{ name, kind }],
+        () => createId('inv'),
+        new Date().toISOString(),
+      );
+      try {
+        await putInvestmentsBulk(all.slice(investments.length));
+        setInvestments(all);
+        return findInvestmentByName(all, name)?.id ?? null;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to add investment.');
+        return null;
+      }
+    },
+    [investments],
+  );
+
+  const handleSaveInvestment = useCallback(
+    async (payload: InvestmentPayload): Promise<boolean> => {
+      setActionError('');
+      const now = new Date().toISOString();
+      const existing = investments.find((i) => i.id === payload.id);
+      const record: Investment = {
+        ...payload,
+        id: existing?.id ?? createId('inv'),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      try {
+        await putInvestmentsBulk([record]);
+        setInvestments((prev) =>
+          existing ? prev.map((i) => (i.id === record.id ? record : i)) : [...prev, record],
+        );
+        if (existing) {
+          showUndo({
+            id: createId('undo'),
+            label: `Updated “${record.name}”`,
+            kind: 'update-investments',
+            previousInvestments: [existing],
+          });
+        } else {
+          showNotice(`Added “${record.name}”`);
+        }
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save investment.');
+        return false;
+      }
+    },
+    [investments, showUndo, showNotice],
+  );
+
+  const handleUpdatePrices = useCallback(
+    async (updated: Investment[]): Promise<boolean> => {
+      setActionError('');
+      const byId = new Map(updated.map((i) => [i.id, i]));
+      try {
+        await putInvestmentsBulk(updated);
+        setInvestments((prev) => prev.map((i) => byId.get(i.id) ?? i));
+        showUndo({
+          id: createId('undo'),
+          label:
+            updated.length === 1 ? `Updated “${updated[0].name}”` : `Updated ${updated.length} prices`,
+          kind: 'update-investments',
+          previousInvestments: investments.filter((i) => byId.has(i.id)),
+        });
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save the new prices.');
+        return false;
+      }
+    },
+    [investments, showUndo],
+  );
+
+  const handleDeleteInvestment = useCallback(
+    async (investment: Investment) => {
+      setActionError('');
+      try {
+        await deleteInvestmentRecord(investment.id);
+        setInvestments((prev) => prev.filter((i) => i.id !== investment.id));
+        showUndo({
+          id: createId('undo'),
+          label: `Deleted “${investment.name}”`,
+          kind: 'delete-investment',
+          previousInvestments: [investment],
+        });
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to delete investment.');
+      }
+    },
+    [showUndo],
+  );
+
+  const viewInvestment = useCallback(
+    (investmentId: string) => {
+      setFilters({ ...DEFAULT_FILTERS, investmentId });
+      navigate({ route: 'transactions' });
+    },
+    [navigate],
+  );
+
+  const handleApproveVoiceItems = useCallback(
+    async (items: ApprovedVoiceItem[]) => {
+      if (items.length === 0) return;
+      setActionError('');
+      const now = new Date().toISOString();
+      try {
+        const known = await ensurePeople(items.flatMap((item) => item.personName ?? []));
+        const named = withNamedInvestments(
+          investments,
+          items.flatMap(({ investmentName: name, investmentKind: kind }) =>
+            name && kind ? [{ name, kind }] : [],
+          ),
+          () => createId('inv'),
+          now,
+        );
+        const updates: InvestmentUpdate[] = [];
+        const created: Transaction[] = [];
+        for (const { type, personName, investmentName = '', unitsE4, priceE4, ...item } of items) {
+          if (isInvestmentUpdate(type)) {
+            updates.push({
+              type,
+              investmentName,
+              amountMinor: item.amountMinor,
+              unitsE4,
+              priceE4,
+              date: item.date,
+            });
+            continue;
+          }
+          created.push({
+            id: createId(`vtx${created.length}`),
+            type,
+            amountMinor: item.amountMinor,
+            accountId: item.accountId,
+            toAccountId: item.toAccountId,
+            categoryId: item.categoryId,
+            personId: personName ? findPersonByName(known, personName)?.id : undefined,
+            investmentId: findInvestmentByName(named, investmentName)?.id,
+            unitsE4,
+            date: item.date,
+            note: item.note,
+            source: 'voice',
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        const nextInvestments = applyInvestmentUpdates(
+          named,
+          updates,
+          [...created, ...transactions],
+          settings.currency,
+          toLocalIsoDate(),
+          now,
+        );
+        // Entries need their investment to be there first.
+        await putInvestmentsBulk(nextInvestments.filter((i) => !investments.includes(i)));
+        setInvestments(nextInvestments);
+        await putTransactionsBulk(created);
+        setTransactions((prev) => [...created, ...prev]);
+        if (created.length > 0) setSelectedMonth(created[0].date.slice(0, 7));
+        if (created.length === 0 && named.length === investments.length) {
+          const changed = nextInvestments.filter((i) => !investments.includes(i));
+          showUndo({
+            id: createId('undo'),
+            label: changed.length === 1 ? `Updated “${changed[0].name}”` : 'Investments updated',
+            kind: 'update-investments',
+            previousInvestments: investments.filter((i) => !nextInvestments.includes(i)),
+          });
+        } else if (created.length === 1 && updates.length === 0) {
+          showUndo({
+            id: createId('undo'),
+            label: created[0].note ? `Saved “${created[0].note}”` : 'Voice entry saved',
+            kind: 'create-transaction',
+            createdTransactionId: created[0].id,
+          });
+        }
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save approved entries.');
+        throw err;
+      }
+    },
+    [ensurePeople, investments, transactions, settings.currency, showUndo],
+  );
+
+  const handleDeleteTransaction = useCallback(
+    async (txOrId: Transaction | string) => {
+      const id = typeof txOrId === 'string' ? txOrId : txOrId.id;
+      const existing = transactions.find((t) => t.id === id);
+      if (!existing) return;
+
+      setActionError('');
+      try {
+        await deleteTransactionRecord(id);
+        setTransactions((prev) => prev.filter((t) => t.id !== id));
+        setTxDrawerOpen(false);
+        showUndo({
+          id: createId('undo'),
+          label: existing.note ? `Deleted “${existing.note}”` : 'Entry deleted',
+          kind: 'delete-transaction',
+          previousTransaction: existing,
+        });
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to delete transaction.');
+      }
+    },
+    [transactions, showUndo],
+  );
+
+  const handleUndo = useCallback(async () => {
+    if (!undoEntry) return;
+    const entry = undoEntry;
+    dismissUndo();
+    setActionError('');
+    try {
+      if (entry.kind === 'delete-transaction' && entry.previousTransaction) {
+        await putTransaction(entry.previousTransaction);
+        setTransactions((prev) => [entry.previousTransaction!, ...prev]);
+      } else if (entry.kind === 'update-transaction' && entry.previousTransaction) {
+        await putTransaction(entry.previousTransaction);
+        setTransactions((prev) =>
+          prev.map((t) =>
+            t.id === entry.previousTransaction!.id ? entry.previousTransaction! : t,
+          ),
+        );
+      } else if (entry.kind === 'create-transaction' && entry.createdTransactionId) {
+        await deleteTransactionRecord(entry.createdTransactionId);
+        setTransactions((prev) => prev.filter((t) => t.id !== entry.createdTransactionId));
+      } else if (entry.kind === 'delete-account' && entry.previousAccount) {
+        await putAccount(entry.previousAccount);
+        setAccounts((prev) => sortAccountsStable([...prev, entry.previousAccount!]));
+      } else if (entry.kind === 'archive-account' && entry.previousAccount) {
+        await putAccount(entry.previousAccount);
+        setAccounts((prev) =>
+          prev.map((a) => (a.id === entry.previousAccount!.id ? entry.previousAccount! : a)),
+        );
+      } else if (entry.kind === 'delete-person' && entry.previousPerson) {
+        await putPerson(entry.previousPerson);
+        setPeople((prev) => [...prev, entry.previousPerson!]);
+      } else if (
+        (entry.kind === 'delete-investment' || entry.kind === 'update-investments') &&
+        entry.previousInvestments
+      ) {
+        const restored = entry.previousInvestments;
+        await putInvestmentsBulk(restored);
+        setInvestments((prev) => [
+          ...prev.filter((i) => !restored.some((old) => old.id === i.id)),
+          ...restored,
+        ]);
+      } else if (entry.kind === 'change-budgets') {
+        const restored = entry.previousBudgets ?? [];
+        const created = entry.createdBudgetIds ?? [];
+        await putBudgetsBulk(restored);
+        await deleteBudgetsBulk(created);
+        const replaced = new Set([...created, ...restored.map((b) => b.id)]);
+        setBudgets((prev) => [...prev.filter((b) => !replaced.has(b.id)), ...restored]);
+      } else if (entry.kind === 'delete-recurring' && entry.previousRecurring) {
+        await putRecurring(entry.previousRecurring);
+        setRecurring((prev) => [...prev, entry.previousRecurring!]);
+      } else if (entry.kind === 'delete-goal' && entry.previousGoal) {
+        await putGoal(entry.previousGoal);
+        setGoals((prev) => [...prev, entry.previousGoal!]);
+      } else if (
+        entry.kind === 'post-recurring' &&
+        entry.createdTransactionId &&
+        entry.previousRecurring
+      ) {
+        await undoRecordRecurring(entry.previousRecurring, entry.createdTransactionId);
+        setTransactions((prev) => prev.filter((t) => t.id !== entry.createdTransactionId));
+        setRecurring((prev) =>
+          prev.map((r) => (r.id === entry.previousRecurring!.id ? entry.previousRecurring! : r)),
+        );
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not undo the last action.');
+    }
+  }, [undoEntry, dismissUndo]);
+
+  const handleOpenNewAccount = useCallback(() => {
+    setAccountDrawerMode('create');
+    setAccountInitialDraft({
+      name: '',
+      type: 'bank',
+      color: nextAccountColor(accounts),
+      openingBalanceInput: '',
+      note: '',
+    });
+    setActionError('');
+    setAccountDrawerOpen(true);
+  }, [accounts]);
+
+  const handleOpenEditAccount = useCallback(
+    (account: Account) => {
+      setAccountDrawerMode('edit');
+      setAccountInitialDraft({
+        id: account.id,
+        name: account.name,
+        type: account.type,
+        color: accountColorOf(account),
+        openingBalanceInput: minorToInputString(account.openingBalanceMinor, settings.currency),
+        note: account.note ?? '',
+      });
+      setActionError('');
+      setAccountDrawerOpen(true);
+    },
+    [settings.currency],
+  );
+
+  const handleSaveAccount = useCallback(
+    async (payload: {
+      id?: string;
+      name: string;
+      type: AccountType;
+      color: AccountColor;
+      openingBalanceMinor: number;
+      note: string;
+    }) => {
+      setActionError('');
+      const now = new Date().toISOString();
+      try {
+        if (payload.id) {
+          const existing = accounts.find((a) => a.id === payload.id);
+          const updated: Account = {
+            id: payload.id,
+            name: payload.name,
+            type: payload.type,
+            color: payload.color,
+            openingBalanceMinor: payload.openingBalanceMinor,
+            note: payload.note || undefined,
+            archived: existing?.archived ?? false,
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+          };
+          await putAccount(updated);
+          setAccounts((prev) =>
+            sortAccountsStable(prev.map((a) => (a.id === updated.id ? updated : a))),
+          );
+        } else {
+          const created: Account = {
+            id: createId('acc'),
+            name: payload.name,
+            type: payload.type,
+            color: payload.color,
+            openingBalanceMinor: payload.openingBalanceMinor,
+            note: payload.note || undefined,
+            archived: false,
+            createdAt: now,
+            updatedAt: now,
+          };
+          await putAccount(created);
+          setAccounts((prev) => sortAccountsStable([...prev, created]));
+        }
+        setAccountDrawerOpen(false);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save account.');
+      }
+    },
+    [accounts],
+  );
+
+  /** Why Plan still needs the account, or an empty string. */
+  const describeAccountUse = useCallback(
+    (id: string): string => {
+      const bill = recurring.find((r) => r.accountId === id || r.toAccountId === id);
+      if (bill) {
+        return `The bill “${bill.title}” uses this account. Change or delete it under Plan first.`;
+      }
+      const goal = goals.find((g) => g.accountId === id);
+      if (goal) {
+        return `The goal “${goal.name}” uses this account. Change or delete it under Plan first.`;
+      }
+      return '';
+    },
+    [recurring, goals],
+  );
+
+  const handleArchiveAccount = useCallback(
+    async (account: Account, archived: boolean) => {
+      if (archived) {
+        const balance = balances[account.id] ?? 0;
+        const hasLater = transactions.some(
+          (t) => t.date > toLocalIsoDate() && (t.accountId === account.id || t.toAccountId === account.id),
+        );
+        const problem =
+          balance !== 0
+            ? `${account.name} still has ${formatMinor(balance, settings.currency)}. Transfer it to another account, or correct the balance to 0, then archive it.`
+            : hasLater
+              ? `${account.name} has entries dated later. Archive it once they’ve happened, or delete them.`
+              : describeAccountUse(account.id);
+        if (problem) {
+          setActionError(problem);
+          return;
+        }
+      }
+      setActionError('');
+      const updated: Account = { ...account, archived, updatedAt: new Date().toISOString() };
+      try {
+        await putAccount(updated);
+        setAccounts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+        showUndo({
+          id: createId('undo'),
+          label: `${archived ? 'Archived' : 'Unarchived'} “${account.name}”`,
+          kind: 'archive-account',
+          previousAccount: account,
+        });
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to update account.');
+      }
+    },
+    [balances, transactions, settings.currency, describeAccountUse, showUndo],
+  );
+
+  const handleDeleteAccount = useCallback(
+    async (id: string) => {
+      const existing = accounts.find((a) => a.id === id);
+      if (!existing) return;
+      if (countTransactionsForAccount(transactions, id) > 0) {
+        setActionError('Delete or reassign linked transactions before deleting this account.');
+        return;
+      }
+      const inUse = describeAccountUse(id);
+      if (inUse) {
+        setActionError(inUse);
+        return;
+      }
+      setActionError('');
+      try {
+        await deleteAccountRecord(id);
+        setAccounts((prev) => prev.filter((a) => a.id !== id));
+        setAccountDrawerOpen(false);
+        showUndo({
+          id: createId('undo'),
+          label: `Deleted account “${existing.name}”`,
+          kind: 'delete-account',
+          previousAccount: existing,
+        });
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to delete account.');
+      }
+    },
+    [accounts, transactions, describeAccountUse, showUndo],
+  );
+
+  const updateSettings = useCallback(
+    async (patch: Partial<AppSettings>, noticeLabel?: string) => {
+      const next = { ...settings, ...patch };
+      setSettings(next);
+      try {
+        await putSettings(next);
+        if (noticeLabel) showNotice(noticeLabel);
+      } catch (err) {
+        setSettings(settings);
+        setActionError(err instanceof Error ? err.message : 'Failed to save settings.');
+      }
+    },
+    [settings, showNotice],
+  );
+
+  /** Resolves to the new category's id, or null when saving failed. */
+  const createCategory = useCallback(async (name: string, kind: CategoryKind): Promise<string | null> => {
+    setActionError('');
+    const category: Category = {
+      id: createId('cat'),
+      name,
+      kind,
+      isDefault: false,
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      await putCategory(category);
+      setCategories((prev) => [...prev, category]);
+      return category.id;
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to add category.');
+      return null;
+    }
+  }, []);
+
+  const handleAddCategory = useCallback(
+    async (name: string, kind: CategoryKind): Promise<boolean> => {
+      const saved = (await createCategory(name, kind)) !== null;
+      if (saved) showNotice(`Added category “${name}”`);
+      return saved;
+    },
+    [createCategory, showNotice],
+  );
+
+  const handleRenameCategory = useCallback(
+    async (id: string, name: string): Promise<boolean> => {
+      setActionError('');
+      const existing = categories.find((c) => c.id === id);
+      if (!existing) return false;
+      const updated: Category = { ...existing, name };
+      try {
+        await putCategory(updated);
+        setCategories((prev) => prev.map((c) => (c.id === id ? updated : c)));
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to rename category.');
+        return false;
+      }
+    },
+    [categories],
+  );
+
+  const handleMergeCategory = useCallback(
+    async (fromId: string, intoId: string): Promise<boolean> => {
+      setActionError('');
+      const from = categories.find((c) => c.id === fromId);
+      const into = categories.find((c) => c.id === intoId);
+      if (!from || !into) return false;
+      try {
+        await mergeCategoryRecords(fromId, intoId);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to merge categories.');
+        return false;
+      }
+      setFilters((prev) => (prev.categoryId === fromId ? DEFAULT_FILTERS : prev));
+      // The database did the work, so read back what it made.
+      const snapshot = await refreshLedger().catch(() => null);
+      if (snapshot) applySnapshot(snapshot);
+      else await loadData();
+      showNotice(`Merged “${from.name}” into “${into.name}”`);
+      return true;
+    },
+    [categories, applySnapshot, loadData, showNotice],
+  );
+
+  const handleDeleteCategory = useCallback(
+    async (id: string): Promise<boolean> => {
+      setActionError('');
+      if ((transactionCountByCategory[id] ?? 0) > 0) return false;
+      try {
+        await deleteCategoryRecord(id);
+        setCategories((prev) => prev.filter((c) => c.id !== id));
+        setBudgets((prev) => prev.filter((b) => b.categoryId !== id));
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to delete category.');
+        return false;
+      }
+    },
+    [transactionCountByCategory],
+  );
+
+  /** Resolves to how to undo the change, or null when saving failed. */
+  const changeBudget = useCallback(
+    async (
+      change: BudgetChange,
+    ): Promise<Pick<UndoEntry, 'previousBudgets' | 'createdBudgetIds'> | null> => {
+      setActionError('');
+      const { put, removeIds } = planBudgetChange(
+        budgets,
+        change,
+        () => createId('bud'),
+        new Date().toISOString(),
+      );
+      const touched = new Set([...removeIds, ...put.map((b) => b.id)]);
+      const previousBudgets = budgets.filter((b) => touched.has(b.id));
+      try {
+        await putBudgetsBulk(put);
+        await deleteBudgetsBulk(removeIds);
+        setBudgets((prev) => [...prev.filter((b) => !touched.has(b.id)), ...put]);
+        return {
+          previousBudgets,
+          createdBudgetIds: put
+            .filter((b) => !previousBudgets.some((old) => old.id === b.id))
+            .map((b) => b.id),
+        };
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save budget.');
+        // Part of it may have been saved, so show the budgets as they are now.
+        const latest = await refreshLedger().catch(() => null);
+        if (latest) applySnapshot(latest);
+        return null;
+      }
+    },
+    [budgets, applySnapshot],
+  );
+
+  const handleSaveBudget = useCallback(
+    async (change: BudgetChange): Promise<boolean> => (await changeBudget(change)) !== null,
+    [changeBudget],
+  );
+
+  const handleDeleteBudget = useCallback(
+    async (budget: Budget) => {
+      const undo = await changeBudget({
+        categoryId: budget.categoryId,
+        month: selectedMonth,
+        limitMinor: 0,
+        onlyThisMonth: false,
+      });
+      if (undo) {
+        showUndo({
+          id: createId('undo'),
+          label: `Budget removed from ${formatMonthName(selectedMonth)} on`,
+          kind: 'change-budgets',
+          ...undo,
+        });
+      }
+    },
+    [changeBudget, selectedMonth, showUndo],
+  );
+
+  const handleSaveRecurring = useCallback(
+    async (payload: {
+      id?: string;
+      title: string;
+      type: BillType;
+      amountMinor: number;
+      accountId: string;
+      toAccountId?: string;
+      categoryId?: string;
+      frequency: RecurringFrequency;
+      nextDueDate: string;
+      dueDay?: number;
+      reminderDaysBefore: number;
+    }): Promise<boolean> => {
+      setActionError('');
+      const now = new Date().toISOString();
+      const existing = payload.id ? recurring.find((r) => r.id === payload.id) : undefined;
+      const record: RecurringRule = {
+        id: existing?.id ?? createId('rec'),
+        title: payload.title,
+        type: payload.type,
+        amountMinor: payload.amountMinor,
+        accountId: payload.accountId,
+        toAccountId: payload.toAccountId,
+        categoryId: payload.categoryId,
+        frequency: payload.frequency,
+        nextDueDate: payload.nextDueDate,
+        dueDay: payload.dueDay,
+        reminderDaysBefore: payload.reminderDaysBefore,
+        active: existing?.active ?? true,
+        lastPostedDate: existing?.lastPostedDate,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      try {
+        await putRecurring(record);
+        setRecurring((prev) =>
+          existing ? prev.map((r) => (r.id === record.id ? record : r)) : [...prev, record],
+        );
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save recurring rule.');
+        return false;
+      }
+    },
+    [recurring],
+  );
+
+  const handleDeleteRecurring = useCallback(
+    async (rule: RecurringRule) => {
+      setActionError('');
+      try {
+        await deleteRecurringRecord(rule.id);
+        setRecurring((prev) => prev.filter((r) => r.id !== rule.id));
+        showUndo({
+          id: createId('undo'),
+          label: `Deleted “${rule.title}”`,
+          kind: 'delete-recurring',
+          previousRecurring: rule,
+        });
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to delete recurring rule.');
+      }
+    },
+    [showUndo],
+  );
+
+  const recordingRulesRef = useRef(new Set<string>());
+  const handleRecordRecurring = useCallback(
+    async (rule: RecurringRule, record: BillRecord): Promise<boolean> => {
+      // A double tap must not record the bill twice.
+      if (recordingRulesRef.current.has(rule.id)) return false;
+      recordingRulesRef.current.add(rule.id);
+      setActionError('');
+      const now = new Date().toISOString();
+      const tx: Transaction = {
+        id: createId('rtx'),
+        type: rule.type,
+        amountMinor: record.amountMinor,
+        accountId: record.accountId,
+        toAccountId: rule.toAccountId,
+        categoryId: rule.categoryId,
+        date: record.date,
+        note: rule.title,
+        source: 'manual',
+        createdAt: now,
+        updatedAt: now,
+      };
+      const updatedRule: RecurringRule = {
+        ...rule,
+        lastPostedDate: record.date,
+        nextDueDate: nextDueDateAfter(rule),
+        updatedAt: now,
+      };
+      try {
+        await recordRecurring(rule, updatedRule.nextDueDate, tx);
+        setTransactions((prev) => [tx, ...prev]);
+        setRecurring((prev) => prev.map((r) => (r.id === updatedRule.id ? updatedRule : r)));
+        setSelectedMonth(record.date.slice(0, 7));
+        showUndo({
+          id: createId('undo'),
+          label: `Recorded “${rule.title}”`,
+          kind: 'post-recurring',
+          createdTransactionId: tx.id,
+          previousRecurring: rule,
+        });
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to record recurring entry.');
+        // Another device may have recorded it, so show the bill as it is now.
+        const latest = await refreshLedger().catch(() => null);
+        if (latest) applySnapshot(latest);
+        return false;
+      } finally {
+        recordingRulesRef.current.delete(rule.id);
+      }
+    },
+    [applySnapshot, showUndo],
+  );
+
+  const handleSkipRecurring = useCallback(async (rule: RecurringRule) => {
+    setActionError('');
+    const updated: RecurringRule = {
+      ...rule,
+      nextDueDate: nextDueDateAfter(rule),
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await putRecurring(updated);
+      setRecurring((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to skip occurrence.');
+    }
+  }, []);
+
+  const handleToggleRecurringActive = useCallback(async (rule: RecurringRule) => {
+    setActionError('');
+    const updated: RecurringRule = {
+      ...rule,
+      active: !rule.active,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await putRecurring(updated);
+      setRecurring((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update rule.');
+    }
+  }, []);
+
+  const handleSaveGoal = useCallback(
+    async (payload: {
+      id?: string;
+      name: string;
+      targetMinor: number;
+      savedMinor: number;
+      targetDate?: string;
+      accountId?: string;
+      note?: string;
+    }): Promise<boolean> => {
+      setActionError('');
+      const now = new Date().toISOString();
+      const existing = payload.id ? goals.find((g) => g.id === payload.id) : undefined;
+      const record: SavingsGoal = {
+        id: existing?.id ?? createId('goal'),
+        name: payload.name,
+        targetMinor: payload.targetMinor,
+        savedMinor: payload.savedMinor,
+        targetDate: payload.targetDate,
+        accountId: payload.accountId,
+        note: payload.note,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      try {
+        await putGoal(record);
+        setGoals((prev) =>
+          existing ? prev.map((g) => (g.id === record.id ? record : g)) : [...prev, record],
+        );
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save goal.');
+        return false;
+      }
+    },
+    [goals],
+  );
+
+  const handleAdjustGoalSaved = useCallback(async (goal: SavingsGoal, deltaMinor: number): Promise<boolean> => {
+    setActionError('');
+    const nextSaved = Math.max(0, goal.savedMinor + deltaMinor);
+    const updated: SavingsGoal = {
+      ...goal,
+      savedMinor: nextSaved,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await putGoal(updated);
+      setGoals((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+      return true;
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update goal balance.');
+      return false;
+    }
+  }, []);
+
+  const handleDeleteGoal = useCallback(
+    async (goal: SavingsGoal) => {
+      setActionError('');
+      try {
+        await deleteGoalRecord(goal.id);
+        setGoals((prev) => prev.filter((g) => g.id !== goal.id));
+        showUndo({
+          id: createId('undo'),
+          label: `Deleted goal “${goal.name}”`,
+          kind: 'delete-goal',
+          previousGoal: goal,
+        });
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to delete goal.');
+      }
+    },
+    [showUndo],
+  );
+
+  const handleImportCsvTransactions = useCallback(
+    async (
+      items: CsvImportPreview['valid'],
+      choices: Record<string, string>,
+    ): Promise<boolean> => {
+      if (items.length === 0) return true;
+      setActionError('');
+      const now = new Date().toISOString();
+      const newCategories: Category[] = [];
+      const categoryIdByKey = new Map<string, string | undefined>();
+      for (const unknown of listUnknownCategories(items)) {
+        const choice = choices[unknown.key];
+        if (choice !== CREATE_CATEGORY) {
+          categoryIdByKey.set(unknown.key, choice || undefined);
+          continue;
+        }
+        // It is there already when an earlier try got this far and then lost the connection.
+        const existing = categories.find(
+          (c) => c.kind === unknown.kind && c.name.toLowerCase() === unknown.name.toLowerCase(),
+        );
+        if (existing) {
+          categoryIdByKey.set(unknown.key, existing.id);
+          continue;
+        }
+        const category: Category = {
+          id: createId('cat'),
+          name: unknown.name,
+          kind: unknown.kind,
+          isDefault: false,
+          createdAt: now,
+        };
+        newCategories.push(category);
+        categoryIdByKey.set(unknown.key, category.id);
+      }
+      try {
+        await putCategoriesBulk(newCategories);
+        setCategories((prev) => [...prev, ...newCategories]);
+        const known = await ensurePeople(
+          items.flatMap((item) => (item.personName && !item.personId ? item.personName : [])),
+        );
+        const allInvestments = withNamedInvestments(
+          investments,
+          items.flatMap(({ investmentName: name }) =>
+            name
+              ? [{
+                  name,
+                  // Units on any of its rows mean that it is counted in units.
+                  kind: items.some((i) => i.unitsE4 && i.investmentName?.toLowerCase() === name.toLowerCase())
+                    ? 'unit_trust'
+                    : 'other',
+                }]
+              : [],
+          ),
+          () => createId('inv'),
+          now,
+        );
+        await putInvestmentsBulk(allInvestments.slice(investments.length));
+        setInvestments(allInvestments);
+        const created: Transaction[] = items.map((item, idx) => ({
+          id: createId(`imp${idx}`),
+          type: item.type,
+          amountMinor: item.amountMinor,
+          accountId: item.accountId,
+          toAccountId: item.toAccountId,
+          categoryId: item.categoryId ?? categoryIdByKey.get(csvCategoryKey(item) ?? ''),
+          personId:
+            item.personId ??
+            (item.personName ? findPersonByName(known, item.personName)?.id : undefined),
+          investmentId:
+            item.investmentId ??
+            (item.investmentName
+              ? findInvestmentByName(allInvestments, item.investmentName)?.id
+              : undefined),
+          unitsE4: item.unitsE4,
+          date: item.date,
+          note: item.note,
+          source: 'import',
+          createdAt: now,
+          updatedAt: now,
+        }));
+        await putTransactionsBulk(created);
+        setTransactions((prev) => [...created, ...prev]);
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to import CSV entries.');
+        return false;
+      }
+    },
+    [categories, ensurePeople, investments],
+  );
+
+  const handleRestoreBackup = useCallback(
+    async (backup: FullLedgerBackup): Promise<boolean> => {
+      setActionError('');
+      try {
+        applySnapshot(await restoreFullBackup(backup.data));
+        setSettings((prev) => ({ ...prev, theme: backup.data.settings.theme }));
+        setFilters(DEFAULT_FILTERS);
+        setSelectedMonth(toMonthKey());
+        dismissUndo();
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to restore backup.');
+        return false;
+      }
+    },
+    [applySnapshot, dismissUndo],
+  );
+
+  const handleResetSampleData = useCallback(async (): Promise<boolean> => {
+    setActionError('');
+    try {
+      applySnapshot(await resetToSampleData(settings.currency));
+      setFilters(DEFAULT_FILTERS);
+      setSelectedMonth(toMonthKey());
+      dismissUndo();
+      return true;
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to restore sample data.');
+      return false;
+    }
+  }, [settings.currency, applySnapshot, dismissUndo]);
+
+  const handleStartEmpty = useCallback(async (): Promise<boolean> => {
+    setActionError('');
+    try {
+      await clearAllLedgerData(settings.currency);
+      setAccounts([]);
+      setCategories([]);
+      setTransactions([]);
+      setBudgets([]);
+      setRecurring([]);
+      setGoals([]);
+      setPeople([]);
+      setInvestments([]);
+      setFilters(DEFAULT_FILTERS);
+      dismissUndo();
+      return true;
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to delete your data.');
+      return false;
+    }
+  }, [settings.currency, dismissUndo]);
+
+  // Global keyboard shortcuts when not typing in form controls.
+  useEffect(() => {
+    if (status !== 'ready') return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (document.querySelector('dialog[open]')) return;
+      const target = e.target as HTMLElement | null;
+      const isEditingText =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (isEditingText) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && undoEntry) {
+        e.preventDefault();
+        void handleUndo();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === 'v') {
+          e.preventDefault();
+          setVoiceOpen(true);
+        } else if (e.key === 'n') {
+          e.preventDefault();
+          openNewTransaction('expense');
+        } else if (e.key === '/') {
+          e.preventDefault();
+          navigate({ route: 'transactions' });
+          window.setTimeout(() => searchInputRef.current?.focus(), 40);
+        } else if (e.key === 'z' && undoEntry) {
+          e.preventDefault();
+          void handleUndo();
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [status, undoEntry, handleUndo, openNewTransaction, navigate]);
+
+  const editingAccountLinkedCount = accountInitialDraft.id
+    ? countTransactionsForAccount(transactions, accountInitialDraft.id)
+    : 0;
+
+  if (status === 'welcome') {
+    return <WelcomeView email={email} onReady={applySnapshot} onSignOut={onSignOut} />;
+  }
+
+  return (
+    <AppShell
+      route={route}
+      onNavigate={(next) => navigate({ route: next })}
+      onBack={goBack}
+      theme={settings.theme}
+      onToggleTheme={() =>
+        void updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
+      }
+      onAddEntry={() => openNewTransaction('expense')}
+      onOpenVoice={() => setVoiceOpen(true)}
+    >
+      {actionError && (
+        <div
+          role="alert"
+          className="sticky z-20 top-[calc(var(--app-bar-height)+env(safe-area-inset-top,0px))] md:top-0 bg-expense-soft text-expense border-b border-expense/25 pl-4 sm:pl-6 pr-1 py-1 flex items-center gap-2.5 text-sm font-medium"
+        >
+          <AlertCircle className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+          <span className="flex-1 min-w-0 py-2">{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError('')}
+            aria-label="Dismiss error"
+            className={`${iconBtn} text-expense hover:text-expense hover:bg-expense/10`}
+          >
+            <X className="w-[18px] h-[18px]" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {status === 'loading' ? (
+        <div className="max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-10 pt-4 md:pt-8 lg:pt-10">
+          <LoadingLedgerSkeleton />
+        </div>
+      ) : status === 'error' ? (
+        <div className="px-4 py-16">
+          <ErrorState message={loadError} onRetry={() => void loadData()} />
+        </div>
+      ) : route === 'overview' ? (
+        <OverviewView
+          accounts={accounts}
+          categories={categories}
+          transactions={transactions}
+          budgets={budgets}
+          recurring={recurring}
+          goals={goals}
+          people={people}
+          owed={owed}
+          investments={investments}
+          portfolio={portfolio}
+          balances={balances}
+          currency={settings.currency}
+          selectedMonth={selectedMonth}
+          onMonthChange={setSelectedMonth}
+          onOpenNewTransaction={openNewTransaction}
+          onEditTransaction={openEditTransaction}
+          onRepeatTransaction={(tx) => void handleRepeatTransaction(tx)}
+          onDeleteTransaction={(tx) => void handleDeleteTransaction(tx)}
+          onViewAllTransactions={() => navigate({ route: 'transactions' })}
+          onFilterByAccount={(accountId) => {
+            setFilters({ ...DEFAULT_FILTERS, accountId });
+            navigate({ route: 'transactions' });
+          }}
+          onFilterByPerson={viewPerson}
+          onFilterByInvestment={viewInvestment}
+          onOpenInvestments={() => navigate({ route: 'investments' })}
+          onManageAccounts={() => navigate({ route: 'accounts' })}
+          onOpenPlan={(nextTab) => navigate({ route: 'plan', planTab: nextTab })}
+          onRecordRecurring={(rule) => openMoneySheet({ kind: 'record', rule })}
+        />
+      ) : route === 'transactions' ? (
+        <TransactionsView
+          accounts={accounts}
+          categories={categories}
+          transactions={transactions}
+          people={people}
+          personBalances={personBalances}
+          investments={investments}
+          holdings={portfolio.byId}
+          currency={settings.currency}
+          filters={filters}
+          onFiltersChange={setFilters}
+          onClearFilters={() => setFilters(DEFAULT_FILTERS)}
+          onOpenNewTransaction={() => openNewTransaction('expense')}
+          onEditTransaction={openEditTransaction}
+          onRepeatTransaction={(tx) => void handleRepeatTransaction(tx)}
+          onDeleteTransaction={(tx) => void handleDeleteTransaction(tx)}
+          searchInputRef={searchInputRef}
+        />
+      ) : route === 'accounts' ? (
+        <AccountsView
+          accounts={accounts}
+          transactions={transactions}
+          balances={balances}
+          laterBalances={laterBalances}
+          currency={settings.currency}
+          onAddAccount={handleOpenNewAccount}
+          onEditAccount={handleOpenEditAccount}
+          onCorrectBalance={(account) => openMoneySheet({ kind: 'balance', account })}
+          onArchiveAccount={(account) => void handleArchiveAccount(account, true)}
+          onUnarchiveAccount={(account) => void handleArchiveAccount(account, false)}
+          onViewLedger={(accountId) => {
+            setFilters({ ...DEFAULT_FILTERS, accountId });
+            navigate({ route: 'transactions' });
+          }}
+        />
+      ) : route === 'investments' ? (
+        <InvestmentsView
+          portfolio={portfolio}
+          currency={settings.currency}
+          canTrade={activeAccounts.length > 0}
+          onAdd={() => openMoneySheet({ kind: 'investment' })}
+          onEdit={(investment) => openMoneySheet({ kind: 'investment', investment })}
+          onDelete={(investment) => void handleDeleteInvestment(investment)}
+          onTrade={(type, investment) =>
+            openNewTransaction(type, investment && { investmentId: investment.id })
+          }
+          onAddIncome={(investment) => {
+            const incomeCategories = categories.filter((c) => c.kind === 'income');
+            const category =
+              incomeCategories.find((c) => /dividend|interest|invest/i.test(c.name)) ??
+              incomeCategories.find((c) => /other/i.test(c.name));
+            // With no fitting one it's left open, rather than filed under the category used last.
+            openNewTransaction('income', {
+              investmentId: investment.id,
+              categoryId: category?.id ?? '',
+            });
+          }}
+          onUpdatePrices={(holdings) => openMoneySheet({ kind: 'prices', holdings })}
+          onView={viewInvestment}
+        />
+      ) : route === 'plan' ? (
+        <PlanView
+          tab={planTab}
+          onTabChange={(nextTab) => navigate({ route: 'plan', planTab: nextTab })}
+          accounts={accounts}
+          categories={categories}
+          transactions={transactions}
+          budgets={budgets}
+          recurring={recurring}
+          goals={goals}
+          people={people}
+          owed={owed}
+          currency={settings.currency}
+          selectedMonth={selectedMonth}
+          errorMessage={actionError}
+          onOpenSheet={() => setActionError('')}
+          onMonthChange={setSelectedMonth}
+          onSaveBudget={handleSaveBudget}
+          onDeleteBudget={handleDeleteBudget}
+          onSaveRecurring={handleSaveRecurring}
+          onDeleteRecurring={handleDeleteRecurring}
+          onRecordRecurring={(rule) => openMoneySheet({ kind: 'record', rule })}
+          onSkipRecurring={handleSkipRecurring}
+          onToggleRecurringActive={handleToggleRecurringActive}
+          onSaveGoal={handleSaveGoal}
+          onAdjustGoalSaved={handleAdjustGoalSaved}
+          onDeleteGoal={handleDeleteGoal}
+          onSavePerson={handleSavePerson}
+          onDeletePerson={(person) => void handleDeletePerson(person)}
+          onAddOwedEntry={() => openNewTransaction('gave')}
+          onSettle={(person, balanceMinor) =>
+            openNewTransaction(balanceMinor > 0 ? 'got' : 'gave', {
+              personId: person.id,
+              amountInput: minorToInputString(Math.abs(balanceMinor), settings.currency),
+            })
+          }
+          onViewPerson={viewPerson}
+          onFilterByCategory={(categoryId, month) => {
+            setFilters({ ...DEFAULT_FILTERS, categoryId, month });
+            navigate({ route: 'transactions' });
+          }}
+        />
+      ) : route === 'reports' ? (
+        <ReportsView
+          accounts={accounts}
+          categories={categories}
+          transactions={transactions}
+          currency={settings.currency}
+          selectedMonth={selectedMonth}
+          onMonthChange={setSelectedMonth}
+          onFilterByCategory={(categoryId, month) => {
+            setFilters({ ...DEFAULT_FILTERS, categoryId, month });
+            navigate({ route: 'transactions' });
+          }}
+        />
+      ) : (
+        <SettingsView
+          email={email}
+          onSignOut={onSignOut}
+          currency={settings.currency}
+          theme={settings.theme}
+          accounts={accounts}
+          categories={categories}
+          transactions={transactions}
+          budgets={budgets}
+          recurring={recurring}
+          goals={goals}
+          people={people}
+          investments={investments}
+          transactionCountByCategory={transactionCountByCategory}
+          onCurrencyChange={(code: CurrencyCode) =>
+            void updateSettings({ currency: code }, `Display currency set to ${code}`)
+          }
+          onThemeChange={(mode: ThemeMode) =>
+            void updateSettings({ theme: mode }, `Switched to ${mode} mode`)
+          }
+          onManageAccounts={() => navigate({ route: 'accounts' })}
+          onAddCategory={handleAddCategory}
+          onRenameCategory={handleRenameCategory}
+          onMergeCategory={handleMergeCategory}
+          onDeleteCategory={handleDeleteCategory}
+          onImportCsvTransactions={handleImportCsvTransactions}
+          onRestoreBackup={handleRestoreBackup}
+          onResetSampleData={handleResetSampleData}
+          onStartEmpty={handleStartEmpty}
+        />
+      )}
+
+      <TransactionDrawer
+        isOpen={txDrawerOpen}
+        mode={txDrawerMode}
+        initialDraft={txInitialDraft}
+        accounts={accounts}
+        categories={categories}
+        people={peopleByBalance}
+        personBalances={personBalances}
+        investments={investmentsByUse}
+        holdingFor={holdingFor}
+        recentCategoryIdsByType={recentCategoryIdsByType}
+        currency={settings.currency}
+        errorMessage={actionError}
+        banner={
+          undoEntry && (
+            <UndoToast
+              inline
+              entry={undoEntry}
+              onUndo={() => void handleUndo()}
+              onDismiss={dismissUndo}
+            />
+          )
+        }
+        onClose={() => setTxDrawerOpen(false)}
+        onUseVoice={() => {
+          setTxDrawerOpen(false);
+          setVoiceOpen(true);
+        }}
+        onAddAccount={() => {
+          setTxDrawerOpen(false);
+          handleOpenNewAccount();
+        }}
+        onAddCategory={createCategory}
+        onAddPerson={handleAddPersonByName}
+        onAddInvestment={handleAddInvestmentByName}
+        onSave={handleSaveTransaction}
+        onRepeat={async (id) => {
+          const tx = transactions.find((t) => t.id === id);
+          if (tx) await handleRepeatTransaction(tx);
+        }}
+        onDelete={txDrawerMode === 'edit' ? handleDeleteTransaction : undefined}
+      />
+
+      <AccountDrawer
+        isOpen={accountDrawerOpen}
+        mode={accountDrawerMode}
+        initialDraft={accountInitialDraft}
+        currency={settings.currency}
+        linkedTransactionCount={editingAccountLinkedCount}
+        errorMessage={actionError}
+        onClose={() => setAccountDrawerOpen(false)}
+        onSave={handleSaveAccount}
+        onDelete={accountDrawerMode === 'edit' ? handleDeleteAccount : undefined}
+      />
+
+      {moneySheet?.target.kind === 'record' && (
+        <RecordBillSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          errorMessage={actionError}
+          rule={moneySheet.target.rule}
+          accounts={accounts}
+          onRecord={handleRecordRecurring}
+        />
+      )}
+      {moneySheet?.target.kind === 'balance' && (
+        <BalanceSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          errorMessage={actionError}
+          account={moneySheet.target.account}
+          balanceMinor={balances[moneySheet.target.account.id] ?? 0}
+          categories={categories}
+          onCorrect={handleCorrectBalance}
+        />
+      )}
+
+      {moneySheet?.target.kind === 'investment' && (
+        <InvestmentSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          errorMessage={actionError}
+          investment={moneySheet.target.investment}
+          investments={investments}
+          hasEntries={(portfolio.byId[moneySheet.target.investment?.id ?? '']?.entryCount ?? 0) > 0}
+          onSave={handleSaveInvestment}
+        />
+      )}
+      {moneySheet?.target.kind === 'prices' && (
+        <PricesSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          errorMessage={actionError}
+          holdings={moneySheet.target.holdings}
+          onSave={handleUpdatePrices}
+        />
+      )}
+
+      <VoiceEntrySheet
+        isOpen={voiceOpen}
+        accounts={activeAccounts}
+        categories={categories}
+        people={peopleByBalance}
+        investments={investmentsByUse}
+        holdings={portfolio.byId}
+        transactions={transactions}
+        currency={settings.currency}
+        onClose={() => setVoiceOpen(false)}
+        onViewHistory={() => {
+          setVoiceOpen(false);
+          navigate({ route: 'transactions' });
+        }}
+        onApprove={handleApproveVoiceItems}
+      />
+
+      <UndoToast
+        entry={undoEntry}
+        notice={noticeToast}
+        onUndo={() => void handleUndo()}
+        onDismiss={dismissUndo}
+      />
+    </AppShell>
+  );
+}

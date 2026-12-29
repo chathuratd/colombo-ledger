@@ -1,0 +1,64 @@
+import { config as loadEnv } from 'dotenv';
+import express, { type Request as ExpressRequest, type Response as ExpressResponse } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { handleVoiceRequest } from './server/voice.ts';
+
+// Runs the app on this computer (npm run dev), or on any host that keeps a Node server running
+// (npm run build, then npm start). Vercel and Netlify don't use this file.
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+// .env.local wins over .env, the same order Vite uses for the browser settings.
+loadEnv({ path: [path.join(root, '.env.local'), path.join(root, '.env')], quiet: true });
+
+const PORT = Number(process.env.PORT) || 3000;
+const isProduction = process.env.NODE_ENV === 'production';
+
+async function createApp() {
+  const app = express();
+
+  app.all('/api/voice/parse', async (req: ExpressRequest, res: ExpressResponse) => {
+    const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+    const answer = await handleVoiceRequest(
+      new Request(`http://localhost${req.originalUrl}`, {
+        method: req.method,
+        headers: { authorization: req.get('authorization') ?? '', 'content-length': req.get('content-length') ?? '' },
+        ...(hasBody && { body: Readable.toWeb(req) as ReadableStream<Uint8Array>, duplex: 'half' }),
+      }),
+    );
+    // An upload refused before it was read leaves the connection unusable for the next request.
+    if (!req.readableEnded) res.set('Connection', 'close');
+    res.status(answer.status).set(Object.fromEntries(answer.headers)).send(await answer.text());
+  });
+
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR !== 'true',
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.join(root, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: ExpressRequest, res: ExpressResponse) => {
+      const indexHtml = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        res.sendFile(indexHtml);
+      } else {
+        res.status(404).send('Build output not found. Run npm run build first.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Colombo Ledger listening on http://localhost:${PORT}`);
+  });
+}
+
+void createApp();

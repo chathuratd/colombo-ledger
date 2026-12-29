@@ -1,0 +1,451 @@
+import type {
+  Account,
+  Budget,
+  Category,
+  Investment,
+  Person,
+  RecurringRule,
+  SavingsGoal,
+  Transaction,
+} from '../types';
+import { isOwedType, isTradeType, tracksUnits } from '../types';
+import { accountColorOf } from './accountColors';
+import { isCalendarDate } from './dates';
+import { dueDayOf } from './planning';
+
+/** Everything in a ledger except settings. */
+export interface LedgerData {
+  accounts: Account[];
+  categories: Category[];
+  transactions: Transaction[];
+  budgets: Budget[];
+  recurring: RecurringRule[];
+  goals: SavingsGoal[];
+  people: Person[];
+  investments: Investment[];
+}
+
+/* Database rows, as in supabase/migrations. The database fills in user_id itself. */
+
+type Nullable<T> = T | null;
+
+export interface AccountRow {
+  id: string;
+  name: string;
+  type: Account['type'];
+  color: Account['color'];
+  opening_balance_minor: number;
+  note: Nullable<string>;
+  archived: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PersonRow {
+  id: string;
+  name: string;
+  opening_balance_minor: number;
+  note: Nullable<string>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InvestmentRow {
+  id: string;
+  name: string;
+  kind: Investment['kind'];
+  opening_units: number;
+  opening_cost_minor: number;
+  unit_price: Nullable<number>;
+  gain_minor: number;
+  valued_on: Nullable<string>;
+  note: Nullable<string>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CategoryRow {
+  id: string;
+  name: string;
+  kind: Category['kind'];
+  is_default: boolean;
+  created_at: string;
+}
+
+export interface TransactionRow {
+  id: string;
+  type: Transaction['type'];
+  amount_minor: number;
+  account_id: string;
+  to_account_id: Nullable<string>;
+  category_id: Nullable<string>;
+  person_id: Nullable<string>;
+  investment_id: Nullable<string>;
+  units: Nullable<number>;
+  date: string;
+  note: string;
+  source: NonNullable<Transaction['source']>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BudgetRow {
+  id: string;
+  category_id: string;
+  month: string;
+  limit_minor: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RecurringRuleRow {
+  id: string;
+  title: string;
+  type: RecurringRule['type'];
+  amount_minor: number;
+  account_id: string;
+  to_account_id: Nullable<string>;
+  category_id: Nullable<string>;
+  frequency: RecurringRule['frequency'];
+  next_due_date: string;
+  due_day: Nullable<number>;
+  reminder_days_before: number;
+  active: boolean;
+  last_posted_date: Nullable<string>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GoalRow {
+  id: string;
+  name: string;
+  target_minor: number;
+  saved_minor: number;
+  target_date: Nullable<string>;
+  account_id: Nullable<string>;
+  note: Nullable<string>;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One format for every timestamp, because the app sorts them as text. */
+function timestamp(value: unknown): string {
+  const date = new Date(typeof value === 'string' ? value : NaN);
+  return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
+}
+
+const orNull = (value: string | undefined): Nullable<string> => value || null;
+const orUndefined = (value: Nullable<string>): string | undefined => value ?? undefined;
+
+export const accountRow = {
+  to: (a: Account): AccountRow => ({
+    id: a.id,
+    name: a.name,
+    type: a.type,
+    color: a.color,
+    opening_balance_minor: a.openingBalanceMinor,
+    note: orNull(a.note),
+    archived: Boolean(a.archived),
+    created_at: timestamp(a.createdAt),
+    updated_at: timestamp(a.updatedAt),
+  }),
+  from: (r: AccountRow): Account => ({
+    id: r.id,
+    name: r.name,
+    type: r.type,
+    color: r.color,
+    openingBalanceMinor: r.opening_balance_minor,
+    note: orUndefined(r.note),
+    archived: r.archived,
+    createdAt: timestamp(r.created_at),
+    updatedAt: timestamp(r.updated_at),
+  }),
+};
+
+export const personRow = {
+  to: (p: Person): PersonRow => ({
+    id: p.id,
+    name: p.name,
+    opening_balance_minor: p.openingBalanceMinor,
+    note: orNull(p.note),
+    created_at: timestamp(p.createdAt),
+    updated_at: timestamp(p.updatedAt),
+  }),
+  from: (r: PersonRow): Person => ({
+    id: r.id,
+    name: r.name,
+    openingBalanceMinor: r.opening_balance_minor,
+    note: orUndefined(r.note),
+    createdAt: timestamp(r.created_at),
+    updatedAt: timestamp(r.updated_at),
+  }),
+};
+
+export const investmentRow = {
+  // Clears what doesn't belong to the kind, which the database would refuse.
+  to: (i: Investment): InvestmentRow => ({
+    id: i.id,
+    name: i.name,
+    kind: i.kind,
+    opening_units: tracksUnits(i.kind) ? i.openingUnitsE4 : 0,
+    opening_cost_minor: i.openingCostMinor,
+    unit_price: tracksUnits(i.kind) ? (i.unitPriceE4 ?? null) : null,
+    gain_minor: tracksUnits(i.kind) ? 0 : i.gainMinor,
+    valued_on: orNull(i.valuedOn),
+    note: orNull(i.note),
+    created_at: timestamp(i.createdAt),
+    updated_at: timestamp(i.updatedAt),
+  }),
+  from: (r: InvestmentRow): Investment => ({
+    id: r.id,
+    name: r.name,
+    kind: r.kind,
+    openingUnitsE4: r.opening_units,
+    openingCostMinor: r.opening_cost_minor,
+    unitPriceE4: r.unit_price ?? undefined,
+    gainMinor: r.gain_minor,
+    valuedOn: orUndefined(r.valued_on),
+    note: orUndefined(r.note),
+    createdAt: timestamp(r.created_at),
+    updatedAt: timestamp(r.updated_at),
+  }),
+};
+
+export const categoryRow = {
+  to: (c: Category): CategoryRow => ({
+    id: c.id,
+    name: c.name,
+    kind: c.kind,
+    is_default: Boolean(c.isDefault),
+    created_at: timestamp(c.createdAt),
+  }),
+  from: (r: CategoryRow): Category => ({
+    id: r.id,
+    name: r.name,
+    kind: r.kind,
+    isDefault: r.is_default,
+    createdAt: timestamp(r.created_at),
+  }),
+};
+
+export const transactionRow = {
+  to: (t: Transaction): TransactionRow => ({
+    id: t.id,
+    type: t.type,
+    amount_minor: t.amountMinor,
+    account_id: t.accountId,
+    to_account_id: t.type === 'transfer' ? orNull(t.toAccountId) : null,
+    category_id: t.type === 'expense' || t.type === 'income' ? orNull(t.categoryId) : null,
+    person_id: isOwedType(t.type) ? orNull(t.personId) : null,
+    investment_id: isTradeType(t.type) || t.type === 'income' ? orNull(t.investmentId) : null,
+    units: isTradeType(t.type) ? (t.unitsE4 ?? null) : null,
+    date: t.date,
+    note: t.note ?? '',
+    source: t.source ?? 'manual',
+    created_at: timestamp(t.createdAt),
+    updated_at: timestamp(t.updatedAt),
+  }),
+  from: (r: TransactionRow): Transaction => ({
+    id: r.id,
+    type: r.type,
+    amountMinor: r.amount_minor,
+    accountId: r.account_id,
+    toAccountId: orUndefined(r.to_account_id),
+    categoryId: orUndefined(r.category_id),
+    personId: orUndefined(r.person_id),
+    investmentId: orUndefined(r.investment_id),
+    unitsE4: r.units ?? undefined,
+    date: r.date,
+    note: r.note,
+    source: r.source,
+    createdAt: timestamp(r.created_at),
+    updatedAt: timestamp(r.updated_at),
+  }),
+};
+
+export const budgetRow = {
+  to: (b: Budget): BudgetRow => ({
+    id: b.id,
+    category_id: b.categoryId,
+    month: b.month,
+    limit_minor: b.limitMinor,
+    created_at: timestamp(b.createdAt),
+    updated_at: timestamp(b.updatedAt),
+  }),
+  from: (r: BudgetRow): Budget => ({
+    id: r.id,
+    categoryId: r.category_id,
+    month: r.month,
+    limitMinor: r.limit_minor,
+    createdAt: timestamp(r.created_at),
+    updatedAt: timestamp(r.updated_at),
+  }),
+};
+
+export const recurringRow = {
+  to: (r: RecurringRule): RecurringRuleRow => ({
+    id: r.id,
+    title: r.title,
+    type: r.type,
+    amount_minor: r.amountMinor,
+    account_id: r.accountId,
+    to_account_id: r.type === 'transfer' ? orNull(r.toAccountId) : null,
+    category_id: r.type === 'transfer' ? null : orNull(r.categoryId),
+    frequency: r.frequency,
+    next_due_date: r.nextDueDate,
+    due_day: r.frequency === 'weekly' ? null : (r.dueDay ?? null),
+    reminder_days_before: r.reminderDaysBefore ?? 3,
+    active: r.active ?? true,
+    last_posted_date: orNull(r.lastPostedDate),
+    created_at: timestamp(r.createdAt),
+    updated_at: timestamp(r.updatedAt),
+  }),
+  from: (r: RecurringRuleRow): RecurringRule => ({
+    id: r.id,
+    title: r.title,
+    type: r.type,
+    amountMinor: r.amount_minor,
+    accountId: r.account_id,
+    toAccountId: orUndefined(r.to_account_id),
+    categoryId: orUndefined(r.category_id),
+    frequency: r.frequency,
+    nextDueDate: r.next_due_date,
+    dueDay: r.due_day ?? undefined,
+    reminderDaysBefore: r.reminder_days_before,
+    active: r.active,
+    lastPostedDate: orUndefined(r.last_posted_date),
+    createdAt: timestamp(r.created_at),
+    updatedAt: timestamp(r.updated_at),
+  }),
+};
+
+export const goalRow = {
+  to: (g: SavingsGoal): GoalRow => ({
+    id: g.id,
+    name: g.name,
+    target_minor: g.targetMinor,
+    saved_minor: g.savedMinor,
+    target_date: orNull(g.targetDate),
+    account_id: orNull(g.accountId),
+    note: orNull(g.note),
+    created_at: timestamp(g.createdAt),
+    updated_at: timestamp(g.updatedAt),
+  }),
+  from: (r: GoalRow): SavingsGoal => ({
+    id: r.id,
+    name: r.name,
+    targetMinor: r.target_minor,
+    savedMinor: r.saved_minor,
+    targetDate: orUndefined(r.target_date),
+    accountId: orUndefined(r.account_id),
+    note: orUndefined(r.note),
+    createdAt: timestamp(r.created_at),
+    updatedAt: timestamp(r.updated_at),
+  }),
+};
+
+/** The payload of the replace_ledger database function. */
+export function toLedgerPayload(data: LedgerData) {
+  return {
+    accounts: data.accounts.map(accountRow.to),
+    categories: data.categories.map(categoryRow.to),
+    transactions: data.transactions.map(transactionRow.to),
+    budgets: data.budgets.map(budgetRow.to),
+    recurring_rules: data.recurring.map(recurringRow.to),
+    goals: data.goals.map(goalRow.to),
+    people: data.people.map(personRow.to),
+    investments: data.investments.map(investmentRow.to),
+  };
+}
+
+/**
+ * Backups and old browser data can point at accounts or categories that no longer exist, which the
+ * database refuses. This keeps everything usable and names whatever has to be left out, so the
+ * person can see it before agreeing.
+ */
+export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped: string[] } {
+  const skipped: string[] = [];
+  const accountIds = new Set(data.accounts.map((a) => a.id));
+  const categoryIds = new Set(data.categories.map((c) => c.id));
+  const personIds = new Set(data.people.map((p) => p.id));
+  const investmentIds = new Set(data.investments.map((i) => i.id));
+  const knownInvestment = (id: string | undefined) => (id && investmentIds.has(id) ? id : undefined);
+  const knownCategory = (id: string | undefined) => (id && categoryIds.has(id) ? id : undefined);
+
+  /** Why this entry or bill can't be saved, if it can't. */
+  const problemWith = (
+    item: Pick<Transaction, 'type' | 'accountId' | 'toAccountId' | 'personId' | 'investmentId'>,
+    date: string,
+  ) => {
+    if (!accountIds.has(item.accountId)) return 'its account no longer exists';
+    if (item.type === 'transfer') {
+      if (!item.toAccountId || !accountIds.has(item.toAccountId)) return 'the receiving account no longer exists';
+      if (item.toAccountId === item.accountId) return 'it moves money to the same account';
+    }
+    if (isOwedType(item.type) && !(item.personId && personIds.has(item.personId))) {
+      return 'its person no longer exists';
+    }
+    if (isTradeType(item.type) && !knownInvestment(item.investmentId)) {
+      return 'its investment no longer exists';
+    }
+    return isCalendarDate(date) ? '' : 'its date isn’t valid';
+  };
+
+  const transactions = data.transactions.filter((t) => {
+    const problem = problemWith(t, t.date);
+    if (problem) skipped.push(`Entry “${t.note || t.type}” (${t.date}): ${problem}`);
+    return !problem;
+  });
+
+  const recurring = data.recurring.filter((r) => {
+    const problem = problemWith(r, r.nextDueDate);
+    if (problem) skipped.push(`Bill “${r.title}”: ${problem}`);
+    return !problem;
+  });
+
+  // One budget per category and month: the latest wins.
+  const budgetByKey = new Map<string, Budget>();
+  for (const b of data.budgets) {
+    if (!categoryIds.has(b.categoryId) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(b.month)) {
+      skipped.push(`Budget for ${b.month}: its category no longer exists`);
+      continue;
+    }
+    const key = `${b.categoryId} ${b.month}`;
+    const other = budgetByKey.get(key);
+    if (!other || (b.updatedAt ?? '') >= (other.updatedAt ?? '')) budgetByKey.set(key, b);
+  }
+
+  return {
+    skipped,
+    data: {
+      accounts: data.accounts.map((a) => ({
+        ...a,
+        color: accountColorOf(a),
+        archived: Boolean(a.archived),
+      })),
+      categories: data.categories,
+      transactions: transactions.map((t) => ({
+        ...t,
+        categoryId: knownCategory(t.categoryId),
+        investmentId: knownInvestment(t.investmentId),
+      })),
+      budgets: [...budgetByKey.values()],
+      recurring: recurring.map((r) => ({
+        ...r,
+        categoryId: knownCategory(r.categoryId),
+        dueDay: dueDayOf(r),
+        lastPostedDate: isCalendarDate(r.lastPostedDate) ? r.lastPostedDate : undefined,
+      })),
+      people: data.people,
+      investments: data.investments.map((i) => ({
+        ...i,
+        valuedOn: isCalendarDate(i.valuedOn) ? i.valuedOn : undefined,
+      })),
+      goals: data.goals.map((g) => ({
+        ...g,
+        accountId: g.accountId && accountIds.has(g.accountId) ? g.accountId : undefined,
+        targetDate: isCalendarDate(g.targetDate) ? g.targetDate : undefined,
+      })),
+    },
+  };
+}

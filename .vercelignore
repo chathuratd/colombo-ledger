@@ -1,0 +1,14 @@
+# Not needed on Vercel. When this file exists, Vercel reads it instead of .gitignore, so the
+# private files are listed here too.
+.env*
+.vercel/
+.netlify/
+.aistudio/
+.claude/
+node_modules/
+dist/
+build/
+coverage/
+netlify/
+netlify.toml
+*.log
