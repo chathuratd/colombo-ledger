@@ -1,371 +1,426 @@
-import type {
-  FdInterestMethod,
-  FdInterestPayout,
-  FdTermUnit,
-  Investment,
-} from '../types';
-import { isCalendarDate, shiftIsoDate, toLocalIsoDate } from './dates';
+import type { FdInterestMethod, FdInterestPayout, FdTermUnit, Investment, Transaction } from '../types';
+import { formatDateWithYear, isCalendarDate, shiftIsoDate, toLocalIsoDate } from './dates';
 import type { Holding } from './investments';
 import { diffDaysIso } from './planning';
+import { mulDiv } from './units';
 
-export const DEFAULT_FD_REMINDER_DAYS = 7;
-export const MAX_AUTO_RENEWAL_STEPS = 120;
+export const DEFAULT_REMINDER_DAYS = 7;
+export const MAX_TERM = 36_500;
 
-const BPS_SCALE = 100; // 1.00% = 100 bps
+/* ---------- Rates ---------- */
 
 export type ParseRateResult = { ok: true; bps: number } | { ok: false; error: string };
 
-/**
- * Parses an annual interest rate percentage string into exact integer basis points.
- * E.g. "12.5" -> 1250, "9.25" -> 925, "10" -> 1000.
- */
-export function parseRateToBps(raw: string): ParseRateResult {
-  const cleaned = raw.trim().replace(/%$/, '').replace(/[\s,]/g, '');
-  if (!cleaned) return { ok: false, error: 'Enter an interest rate.' };
+/** Reads a percentage into exact basis points: "12.5" is 1250. */
+export function parseRateToBps(raw: string, maxPercent = 1000): ParseRateResult {
+  const cleaned = raw.replace(/\s/g, '').replace(/%$/, '');
   const match = /^(\d+)(?:\.(\d*))?$|^\.(\d+)$/.exec(cleaned);
-  if (!match) return { ok: false, error: 'Enter a valid percentage, e.g. 9.5.' };
-  const frac = (match[2] ?? match[3] ?? '').replace(/0+$/, '');
-  if (frac.length > 2) return { ok: false, error: 'Use at most 2 decimal places.' };
-  const whole = Number(match[1] ?? '0');
-  const bps = whole * BPS_SCALE + Number(frac.padEnd(2, '0'));
-  if (!Number.isSafeInteger(bps) || bps < 0 || bps > 100_000) {
-    return { ok: false, error: 'Enter a rate between 0% and 1000%.' };
-  }
+  // A comma could mean 9.5 or 95, so it isn't guessed at.
+  if (!match) return { ok: false, error: 'Enter a percentage, like 9.5.' };
+  const fraction = (match[2] ?? match[3] ?? '').replace(/0+$/, '');
+  if (fraction.length > 2) return { ok: false, error: 'Use at most 2 decimal places.' };
+  const bps = Number(match[1] ?? '0') * 100 + Number(fraction.padEnd(2, '0'));
+  if (bps > maxPercent * 100) return { ok: false, error: `Enter ${maxPercent}% or less.` };
   return { ok: true, bps };
 }
 
 export function bpsToInputString(bps: number): string {
-  const whole = Math.floor(bps / BPS_SCALE);
-  const frac = String(bps % BPS_SCALE).padStart(2, '0').replace(/0+$/, '');
-  return frac ? `${whole}.${frac}` : `${whole}`;
+  const fraction = String(bps % 100).padStart(2, '0').replace(/0+$/, '');
+  return `${Math.floor(bps / 100)}${fraction && `.${fraction}`}`;
 }
 
-export function formatRateBps(bps: number): string {
-  return `${bpsToInputString(bps)}%`;
+export const formatRateBps = (bps: number) => `${bpsToInputString(bps)}%`;
+
+/* ---------- How interest is paid ---------- */
+
+export interface InterestPlan {
+  id: string;
+  label: string;
+  method: FdInterestMethod;
+  payout: FdInterestPayout;
 }
 
-export function formatFdTerm(value: number, unit: FdTermUnit): string {
-  const singular = unit.slice(0, -1);
-  return `${value} ${value === 1 ? singular : unit}`;
+/** One choice instead of two that depend on each other. */
+export const INTEREST_PLANS: InterestPlan[] = [
+  { id: 'at_maturity', label: 'Paid at maturity', method: 'simple', payout: 'at_maturity' },
+  { id: 'monthly', label: 'Paid every month', method: 'simple', payout: 'monthly' },
+  { id: 'quarterly', label: 'Paid every 3 months', method: 'simple', payout: 'quarterly' },
+  { id: 'annually', label: 'Paid every year', method: 'simple', payout: 'annually' },
+  { id: 'added_monthly', label: 'Added every month', method: 'compound', payout: 'monthly' },
+  { id: 'added_quarterly', label: 'Added every 3 months', method: 'compound', payout: 'quarterly' },
+  { id: 'added_annually', label: 'Added every year', method: 'compound', payout: 'annually' },
+];
+
+export function interestPlanOf({
+  interestMethod = 'simple',
+  interestPayout = 'at_maturity',
+}: Pick<Investment, 'interestMethod' | 'interestPayout'>): InterestPlan {
+  return (
+    INTEREST_PLANS.find((p) => p.method === interestMethod && p.payout === interestPayout) ??
+    // "Compound, at maturity" was once a choice, and counted as added every month.
+    INTEREST_PLANS.find((p) => p.id === 'added_monthly')!
+  );
 }
 
-/**
- * Adds a term (days, months, or years) to a calendar date.
- * Clamps month-end days cleanly (e.g. 31 Jan + 1 month -> 28 Feb).
- */
-export function computeMaturityDate(
-  startIso: string,
-  termValue: number,
-  termUnit: FdTermUnit,
-): string {
-  if (!isCalendarDate(startIso) || !Number.isInteger(termValue) || termValue < 1) return '';
-  if (termUnit === 'days') return shiftIsoDate(startIso, termValue);
+const MONTHS_BETWEEN: Record<FdInterestPayout, number> = {
+  at_maturity: 0,
+  monthly: 1,
+  quarterly: 3,
+  annually: 12,
+};
 
-  const [y, m, d] = startIso.split('-').map(Number);
-  const totalMonths = termUnit === 'years' ? termValue * 12 : termValue;
-  const targetMonthIndex = m - 1 + totalMonths;
-  const targetYear = y + Math.floor(targetMonthIndex / 12);
-  const targetMonth = ((targetMonthIndex % 12) + 12) % 12;
-  const maxDay = new Date(targetYear, targetMonth + 1, 0).getDate();
-  return toLocalIsoDate(new Date(targetYear, targetMonth, Math.min(d, maxDay)));
+/** Months between payments into an account, or 0 when nothing is paid before maturity. */
+function payoutMonths(investment: Investment): number {
+  const plan = interestPlanOf(investment);
+  return plan.method === 'simple' ? MONTHS_BETWEEN[plan.payout] : 0;
 }
 
-function compoundsPerYear(payout: FdInterestPayout): number {
-  switch (payout) {
-    case 'monthly':
-    case 'at_maturity':
-      return 12;
-    case 'quarterly':
-      return 4;
-    case 'annually':
-      return 1;
-  }
+/* ---------- Terms ---------- */
+
+export interface Term {
+  value: number;
+  unit: FdTermUnit;
 }
 
-/**
- * Estimates interest in minor units over `days` on `principalMinor`.
- * Clearly an estimate: actual bank day-count conventions and withholding tax may differ.
- */
-export function calculateInterestMinor(
+/** The day a term ends. Shorter months use their last day, so Jan 31 plus a month is Feb 28. */
+export function addTerm(startIso: string, { value, unit }: Term): string {
+  if (!isCalendarDate(startIso) || !Number.isInteger(value) || value < 1) return '';
+  if (unit === 'days') return shiftIsoDate(startIso, value);
+  const [year, month, day] = startIso.split('-').map(Number);
+  const months = month - 1 + (unit === 'years' ? value * 12 : value);
+  const lastDay = new Date(year, months + 1, 0).getDate();
+  return toLocalIsoDate(new Date(year, months, Math.min(day, lastDay)));
+}
+
+/** The term between two days: the current one while it still fits, else whole months, else days. */
+export function termBetween(startIso: string, endIso: string, current?: Term): Term | undefined {
+  if (!isCalendarDate(startIso) || !isCalendarDate(endIso) || endIso <= startIso) return undefined;
+  if (current && addTerm(startIso, current) === endIso) return current;
+  const [y1, m1] = startIso.split('-').map(Number);
+  const [y2, m2] = endIso.split('-').map(Number);
+  const inMonths: Term = { value: (y2 - y1) * 12 + m2 - m1, unit: 'months' };
+  if (addTerm(startIso, inMonths) === endIso) return inMonths;
+  return { value: diffDaysIso(startIso, endIso), unit: 'days' };
+}
+
+const termOf = ({ termValue, termUnit }: Investment): Term | undefined =>
+  termValue && termUnit ? { value: termValue, unit: termUnit } : undefined;
+
+const datesOf = (investment: Investment) => ({
+  start: isCalendarDate(investment.startDate) ? investment.startDate : '',
+  maturity: isCalendarDate(investment.maturityDate) ? investment.maturityDate : '',
+});
+
+/** When it would mature again if it renewed on `dateIso`: the same term, or a year. */
+export function nextMaturity(investment: Investment, dateIso: string): string {
+  const { start, maturity } = datesOf(investment);
+  const term = termBetween(start, maturity, termOf(investment)) ?? termOf(investment);
+  return addTerm(dateIso, term ?? { value: 1, unit: 'years' });
+}
+
+/* ---------- Interest ---------- */
+
+export interface Interest {
+  grossMinor: number;
+  taxMinor: number;
+  /** What reaches the person. */
+  netMinor: number;
+}
+
+/** An estimate. Banks count days in their own ways, so the person can always change the amount. */
+export function estimateInterest(
   principalMinor: number,
   rateBps: number,
   days: number,
-  method: FdInterestMethod = 'simple',
-  payout: FdInterestPayout = 'at_maturity',
-): number {
-  if (principalMinor <= 0 || rateBps <= 0 || days <= 0) return 0;
-  const rate = rateBps / 10_000;
-  const years = days / 365;
-  if (method === 'simple') {
-    return Math.round(principalMinor * rate * years);
-  }
-  const n = compoundsPerYear(payout);
-  const amount = principalMinor * (1 + rate / n) ** (n * years);
-  return Math.max(0, Math.round(amount - principalMinor));
-}
-
-export type FdStatus = 'active' | 'maturing-soon' | 'matured' | 'no-term' | 'closed';
-
-export interface FdEstimate {
-  holding: Holding;
-  status: FdStatus;
-  statusLabel: string;
-  principalMinor: number;
-  daysUntilMaturity: number | null;
-  totalDays: number | null;
-  elapsedDays: number | null;
-  progressPercent: number | null;
-  estimatedAccruedInterestMinor: number | null;
-  estimatedTotalInterestMinor: number | null;
-  estimatedMaturityValueMinor: number | null;
-  reminderDaysBefore: number;
-}
-
-export function computeFdEstimate(
-  holding: Holding,
-  todayIso: string = toLocalIsoDate(),
-): FdEstimate {
-  const { investment } = holding;
-  const reminderDaysBefore = investment.reminderDaysBefore ?? DEFAULT_FD_REMINDER_DAYS;
-  const principalMinor = holding.held ? Math.max(0, holding.netInMinor) : 0;
-
-  if (!holding.held) {
-    return {
-      holding,
-      status: 'closed',
-      statusLabel: 'Closed',
-      principalMinor: 0,
-      daysUntilMaturity: null,
-      totalDays: null,
-      elapsedDays: null,
-      progressPercent: null,
-      estimatedAccruedInterestMinor: null,
-      estimatedTotalInterestMinor: null,
-      estimatedMaturityValueMinor: null,
-      reminderDaysBefore,
-    };
-  }
-
-  const startDate = isCalendarDate(investment.startDate) ? investment.startDate : undefined;
-  const maturityDate = isCalendarDate(investment.maturityDate) ? investment.maturityDate : undefined;
-
-  let daysUntilMaturity: number | null = null;
-  let totalDays: number | null = null;
-  let elapsedDays: number | null = null;
-  let progressPercent: number | null = null;
-  let status: FdStatus = 'no-term';
-  let statusLabel = 'No maturity date';
-
-  if (maturityDate) {
-    daysUntilMaturity = diffDaysIso(todayIso, maturityDate);
-    if (daysUntilMaturity < 0) {
-      const overdue = Math.abs(daysUntilMaturity);
-      status = 'matured';
-      statusLabel = `Matured ${overdue} ${overdue === 1 ? 'day' : 'days'} ago`;
-    } else if (daysUntilMaturity === 0) {
-      status = 'matured';
-      statusLabel = 'Matures today';
-    } else if (daysUntilMaturity <= reminderDaysBefore) {
-      status = 'maturing-soon';
-      statusLabel = `Matures in ${daysUntilMaturity} ${daysUntilMaturity === 1 ? 'day' : 'days'}`;
+  plan: Pick<InterestPlan, 'method' | 'payout'>,
+  taxBps = 0,
+): Interest {
+  let grossMinor = 0;
+  if (principalMinor > 0 && rateBps > 0 && days > 0) {
+    if (plan.method === 'simple') {
+      grossMinor = mulDiv(principalMinor, rateBps * days, 10_000 * 365);
     } else {
-      status = 'active';
-      statusLabel = `Matures in ${daysUntilMaturity} days`;
+      const timesPerYear = 12 / (MONTHS_BETWEEN[plan.payout] || 1);
+      const growth = (1 + rateBps / 10_000 / timesPerYear) ** ((timesPerYear * days) / 365);
+      grossMinor = Math.max(0, Math.round(principalMinor * (growth - 1)));
     }
   }
+  const taxMinor = mulDiv(grossMinor, taxBps, 10_000);
+  return { grossMinor, taxMinor, netMinor: grossMinor - taxMinor };
+}
 
-  if (startDate && maturityDate && maturityDate > startDate) {
-    totalDays = diffDaysIso(startDate, maturityDate);
-    const rawElapsed = diffDaysIso(startDate, todayIso);
-    elapsedDays = Math.min(totalDays, Math.max(0, rawElapsed));
-    progressPercent = Math.round((elapsedDays / totalDays) * 100);
+/** The days interest is paid into an account during the term, up to but not on maturity. */
+function* payoutDates(investment: Investment): Generator<string> {
+  const step = payoutMonths(investment);
+  const { start, maturity } = datesOf(investment);
+  if (!step || !start) return;
+  for (let value = step; value <= 1200; value += step) {
+    const date = addTerm(start, { value, unit: 'months' });
+    if (maturity && date >= maturity) return;
+    yield date;
   }
+}
 
-  const rateBps = investment.interestRateBps;
-  const method: FdInterestMethod = investment.interestMethod ?? 'simple';
-  const payout: FdInterestPayout = investment.interestPayout ?? 'at_maturity';
+/** The day interest was last dealt with. What came after it is still to be paid. */
+function settledTo(investment: Investment): string {
+  const { start } = datesOf(investment);
+  // An earlier day is from before the start date was changed.
+  if (isCalendarDate(investment.interestPaidTo) && investment.interestPaidTo >= start) {
+    return investment.interestPaidTo;
+  }
+  // Payments from before it was added here belong to the time before the ledger.
+  const addedOn = toLocalIsoDate(new Date(investment.createdAt));
+  let settled = start;
+  for (const date of payoutDates(investment)) {
+    if (date >= addedOn) break;
+    settled = date;
+  }
+  return settled;
+}
 
-  let estimatedAccruedInterestMinor: number | null = null;
-  let estimatedTotalInterestMinor: number | null = null;
-  let estimatedMaturityValueMinor: number | null = null;
+/** Interest from when it was last paid up to a day, or null when the rate or start isn't known. */
+export function interestUpTo({ investment, valueMinor }: Holding, dateIso: string): Interest | null {
+  const { start, maturity } = datesOf(investment);
+  if (investment.interestRateBps === undefined || !start) return null;
+  const until = maturity && maturity < dateIso ? maturity : dateIso;
+  return estimateInterest(
+    valueMinor,
+    investment.interestRateBps,
+    diffDaysIso(settledTo(investment), until),
+    interestPlanOf(investment),
+    investment.interestTaxBps,
+  );
+}
 
-  if (rateBps !== undefined && rateBps >= 0 && principalMinor > 0) {
-    if (totalDays !== null && elapsedDays !== null) {
-      estimatedTotalInterestMinor = calculateInterestMinor(principalMinor, rateBps, totalDays, method, payout);
-      estimatedAccruedInterestMinor = calculateInterestMinor(
-        principalMinor,
-        rateBps,
-        elapsedDays,
-        method,
-        payout,
-      );
-      estimatedMaturityValueMinor =
-        payout === 'at_maturity'
-          ? principalMinor + estimatedTotalInterestMinor
-          : principalMinor;
-    } else if (startDate) {
-      const accruedDays = Math.max(0, diffDaysIso(startDate, todayIso));
-      estimatedAccruedInterestMinor = calculateInterestMinor(
-        principalMinor,
-        rateBps,
-        accruedDays,
-        method,
-        payout,
-      );
+/* ---------- What happens next ---------- */
+
+/** Interest paid during the term, or the end of the term. Nothing is saved until it is confirmed. */
+export interface DepositStep {
+  kind: 'interest' | 'maturity';
+  /** The first day its interest counts from, or empty when that isn't known. */
+  from: string;
+  date: string;
+  /** Its day has come, so it can be confirmed. */
+  isDue: boolean;
+  interest: Interest | null;
+  /** Interest entries for this deposit already added by hand around that day. */
+  recordedMinor: number;
+}
+
+export interface DepositInfo {
+  startDate: string;
+  maturityDate: string;
+  phase: 'closed' | 'open-ended' | 'running' | 'soon' | 'matured';
+  daysToMaturity: number | null;
+  progressPercent: number | null;
+  /** Since it was last paid, after tax. Shown beside the deposit and never counted in a total. */
+  interestSoFar: Interest | null;
+  /** The next one, whether it is due yet or not. */
+  next: DepositStep | null;
+}
+
+const RECORDED_EARLY_DAYS = 7;
+
+function nextStep(holding: Holding, maturity: string, todayIso: string): DepositStep | null {
+  const settled = settledTo(holding.investment);
+  let date = '';
+  for (const payout of payoutDates(holding.investment)) {
+    if (payout > settled) {
+      date = payout;
+      break;
     }
   }
-
+  const kind = date ? 'interest' : 'maturity';
+  date ||= maturity;
+  if (!date) return null;
+  const earliest = shiftIsoDate(date, -RECORDED_EARLY_DAYS);
   return {
-    holding,
-    status,
-    statusLabel,
-    principalMinor,
-    daysUntilMaturity,
-    totalDays,
-    elapsedDays,
-    progressPercent,
-    estimatedAccruedInterestMinor,
-    estimatedTotalInterestMinor,
-    estimatedMaturityValueMinor,
-    reminderDaysBefore,
+    kind,
+    from: settled,
+    date,
+    isDue: date <= todayIso,
+    interest: interestUpTo(holding, date),
+    recordedMinor: holding.incomeEntries.reduce(
+      (sum, entry) => (entry.date >= earliest && entry.date > settled ? sum + entry.amountMinor : sum),
+      0,
+    ),
   };
 }
 
-/**
- * Fixed deposits awaiting action: matured or within reminderDaysBefore, sorted soonest first.
- * Auto-renewing FDs still show up if they're maturing soon (for heads-up before renewal).
- */
-export function getDueFixedDeposits(
-  holdings: Holding[],
-  todayIso: string = toLocalIsoDate(),
-): FdEstimate[] {
+export function depositInfo(holding: Holding, todayIso: string = toLocalIsoDate()): DepositInfo {
+  const { investment, held } = holding;
+  const { start, maturity } = datesOf(investment);
+  if (!held) {
+    return {
+      startDate: start,
+      maturityDate: maturity,
+      phase: 'closed',
+      daysToMaturity: null,
+      progressPercent: null,
+      interestSoFar: null,
+      next: null,
+    };
+  }
+  const daysToMaturity = maturity ? diffDaysIso(todayIso, maturity) : null;
+  const totalDays = start && maturity > start ? diffDaysIso(start, maturity) : 0;
+  const elapsed = totalDays - Math.max(0, daysToMaturity ?? 0);
+  return {
+    startDate: start,
+    maturityDate: maturity,
+    phase:
+      daysToMaturity === null
+        ? 'open-ended'
+        : daysToMaturity <= 0
+          ? 'matured'
+          : daysToMaturity <= (investment.reminderDaysBefore ?? DEFAULT_REMINDER_DAYS)
+            ? 'soon'
+            : 'running',
+    daysToMaturity,
+    progressPercent: totalDays > 0 ? Math.max(0, Math.round((elapsed / totalDays) * 100)) : null,
+    interestSoFar: interestUpTo(holding, todayIso),
+    next: nextStep(holding, maturity, todayIso),
+  };
+}
+
+export interface DepositDue {
+  holding: Holding;
+  info: DepositInfo;
+  step: DepositStep;
+}
+
+/** Deposits with interest to confirm, or that have matured or soon will. Oldest first. */
+export function depositsDue(holdings: Holding[], todayIso: string = toLocalIsoDate()): DepositDue[] {
   return holdings
     .filter((h) => h.investment.kind === 'fixed_deposit' && h.held)
-    .map((h) => computeFdEstimate(h, todayIso))
-    .filter((est) => est.status === 'matured' || est.status === 'maturing-soon')
+    .flatMap((holding): DepositDue[] => {
+      const info = depositInfo(holding, todayIso);
+      const step = info.next;
+      return step && (step.isDue || (step.kind === 'maturity' && info.phase === 'soon'))
+        ? [{ holding, info, step }]
+        : [];
+    })
     .sort(
       (a, b) =>
-        (a.daysUntilMaturity ?? 0) - (b.daysUntilMaturity ?? 0) ||
+        a.step.date.localeCompare(b.step.date) ||
         a.holding.investment.name.localeCompare(b.holding.investment.name),
     );
 }
 
-/** Next maturity date after `maturityDate`, preserving configured term or prior duration. */
-export function nextFdMaturityDate(investment: Investment): string {
-  const start = investment.maturityDate;
-  if (!start || !isCalendarDate(start)) return '';
-  if (investment.termValue && investment.termUnit) {
-    return computeMaturityDate(start, investment.termValue, investment.termUnit);
-  }
-  if (investment.startDate && isCalendarDate(investment.startDate) && start > investment.startDate) {
-    const duration = diffDaysIso(investment.startDate, start);
-    return shiftIsoDate(start, Math.max(1, duration));
-  }
-  return computeMaturityDate(start, 12, 'months');
+const inDays = (days: number) => (days === 1 ? 'tomorrow' : `in ${days} days`);
+const daysAgo = (days: number) => (days === 1 ? 'yesterday' : `${days} days ago`);
+
+/** "Matures in 4 days", "Matured yesterday" or "Matures Nov 10, 2027". Empty without a date. */
+export function maturityText({ phase, daysToMaturity, maturityDate }: DepositInfo): string {
+  if (daysToMaturity === null || !maturityDate) return '';
+  if (daysToMaturity === 0) return 'Matures today';
+  if (daysToMaturity < 0) return `Matured ${daysAgo(-daysToMaturity)}`;
+  if (phase === 'soon') return `Matures ${inDays(daysToMaturity)}`;
+  return `Matures ${formatDateWithYear(maturityDate)}`;
 }
 
-export interface AutoRenewalResult {
-  updated: Investment[];
-  previous: Investment[];
-  renewals: Array<{
-    investment: Investment;
-    termsRolled: number;
-    rolledInterestMinor: number;
-    payoutInterestMinor: number;
-    payoutDate: string;
-    newMaturityDate: string;
-  }>;
+/* ---------- Confirming a step ---------- */
+
+/** An entry that goes with a step, before it gets its id. */
+export type DepositEntry = Pick<
+  Transaction,
+  'type' | 'amountMinor' | 'accountId' | 'categoryId' | 'investmentId' | 'date' | 'note'
+>;
+
+export interface DepositChange {
+  investment: Investment;
+  entries: DepositEntry[];
 }
 
-/**
- * Computes safe, deterministic auto-renewals for held FDs whose renewalMode is
- * 'auto_principal' or 'auto_principal_interest' and whose maturityDate <= todayIso.
- * Caps rollover iterations to MAX_AUTO_RENEWAL_STEPS to prevent runaway loops on very old dates.
- */
-export function planAutoRenewals(
-  holdings: Holding[],
-  todayIso: string,
-  now: string,
-): AutoRenewalResult {
-  const updated: Investment[] = [];
-  const previous: Investment[] = [];
-  const renewals: AutoRenewalResult['renewals'] = [];
+export interface InterestPayment {
+  amountMinor: number;
+  accountId: string;
+  date: string;
+}
 
-  for (const holding of holdings) {
-    const inv = holding.investment;
-    if (inv.kind !== 'fixed_deposit' || !holding.held) continue;
-    const mode = inv.renewalMode ?? 'manual';
-    if (mode === 'manual') continue;
-    if (!isCalendarDate(inv.maturityDate) || inv.maturityDate > todayIso) continue;
+function interestEntries(
+  investment: Investment,
+  { amountMinor, accountId, date }: InterestPayment,
+  categoryId: string | undefined,
+): DepositEntry[] {
+  if (amountMinor <= 0) return [];
+  return [
+    {
+      type: 'income',
+      amountMinor,
+      accountId,
+      categoryId,
+      investmentId: investment.id,
+      date,
+      note: `${investment.name} interest`,
+    },
+  ];
+}
 
-    let current: Investment = { ...inv };
-    let currentGain = inv.gainMinor;
-    const basePrincipal = Math.max(0, holding.netInMinor);
-    let termsRolled = 0;
-    let rolledInterestMinor = 0;
-    let payoutInterestMinor = 0;
-    let lastMaturedDate = inv.maturityDate;
+/** Interest paid during the term. With no amount, it is only marked as dealt with. */
+export function confirmInterest(
+  { investment }: Holding,
+  step: DepositStep,
+  payment: InterestPayment,
+  categoryId: string | undefined,
+): DepositChange {
+  return {
+    investment: { ...investment, interestPaidTo: step.date },
+    entries: interestEntries(investment, payment, categoryId),
+  };
+}
 
-    while (
-      isCalendarDate(current.maturityDate) &&
-      current.maturityDate <= todayIso &&
-      termsRolled < MAX_AUTO_RENEWAL_STEPS
-    ) {
-      const nextMaturity = nextFdMaturityDate(current);
-      if (!nextMaturity || nextMaturity <= current.maturityDate) break;
+export interface Renewal {
+  date: string;
+  maturityDate: string;
+  rateBps?: number;
+  interestMinor: number;
+  /** Where the interest goes. Without an account it stays in the deposit. */
+  accountId?: string;
+}
 
-      const termStart = isCalendarDate(current.startDate) ? current.startDate : undefined;
-      const termDays =
-        termStart && current.maturityDate > termStart
-          ? diffDaysIso(termStart, current.maturityDate)
-          : diffDaysIso(current.maturityDate, nextMaturity);
-      const effectivePrincipal =
-        mode === 'auto_principal_interest'
-          ? Math.max(0, basePrincipal + currentGain)
-          : basePrincipal;
-      const termInterest =
-        current.interestRateBps !== undefined
-          ? calculateInterestMinor(
-              effectivePrincipal,
-              current.interestRateBps,
-              termDays,
-              current.interestMethod ?? 'simple',
-              current.interestPayout ?? 'at_maturity',
-            )
-          : 0;
+export function confirmRenewal(
+  { investment }: Holding,
+  { date, maturityDate, rateBps, interestMinor, accountId }: Renewal,
+  categoryId: string | undefined,
+): DepositChange {
+  const term = termBetween(date, maturityDate, termOf(investment));
+  const isKept = !accountId && interestMinor > 0;
+  return {
+    investment: {
+      ...investment,
+      gainMinor: investment.gainMinor + (isKept ? interestMinor : 0),
+      valuedOn: isKept ? date : investment.valuedOn,
+      interestRateBps: rateBps,
+      termValue: term?.value,
+      termUnit: term?.unit,
+      startDate: date,
+      maturityDate,
+      interestPaidTo: undefined,
+    },
+    entries: accountId
+      ? interestEntries(investment, { amountMinor: interestMinor, accountId, date }, categoryId)
+      : [],
+  };
+}
 
-      lastMaturedDate = current.maturityDate;
-      if (mode === 'auto_principal_interest') {
-        currentGain += termInterest;
-        rolledInterestMinor += termInterest;
-      } else {
-        payoutInterestMinor += termInterest;
-      }
-
-      current = {
-        ...current,
-        startDate: current.maturityDate,
-        maturityDate: nextMaturity,
-        gainMinor: currentGain,
-        valuedOn: lastMaturedDate,
-        updatedAt: now,
-      };
-      termsRolled += 1;
-    }
-
-    if (termsRolled > 0 && current.maturityDate) {
-      previous.push(inv);
-      updated.push(current);
-      renewals.push({
-        investment: current,
-        termsRolled,
-        rolledInterestMinor,
-        payoutInterestMinor,
-        payoutDate: lastMaturedDate,
-        newMaturityDate: current.maturityDate,
-      });
-    }
-  }
-
-  return { updated, previous, renewals };
+/** Takes out everything in the deposit, with the interest it kept from earlier terms. */
+export function confirmClosing(
+  { investment, valueMinor }: Holding,
+  payment: InterestPayment,
+  categoryId: string | undefined,
+): DepositChange {
+  return {
+    investment: { ...investment, gainMinor: 0, interestPaidTo: payment.date },
+    entries: [
+      {
+        type: 'sell',
+        amountMinor: valueMinor,
+        accountId: payment.accountId,
+        investmentId: investment.id,
+        date: payment.date,
+        note: `${investment.name} closed`,
+      },
+      ...interestEntries(investment, payment, categoryId),
+    ],
+  };
 }

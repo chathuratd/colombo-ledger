@@ -16,6 +16,8 @@ export function ChipPicker({
   recentIds,
   value,
   error,
+  hint,
+  optional = false,
   typeOptions,
   onChange,
   onCreate,
@@ -28,6 +30,9 @@ export function ChipPicker({
   recentIds: string[];
   value: string;
   error?: string;
+  hint?: string;
+  /** Choosing the chosen one again clears it. */
+  optional?: boolean;
   /** Asks what type a new one is. The first is chosen to begin with. */
   typeOptions?: Array<{ value: string; label: string }>;
   onChange: (id: string) => void;
@@ -98,7 +103,7 @@ export function ChipPicker({
             <button
               key={item.id}
               type="button"
-              onClick={() => onChange(item.id)}
+              onClick={() => onChange(optional && active ? '' : item.id)}
               aria-pressed={active}
               className={`${chip} ${
                 active
@@ -187,6 +192,7 @@ export function ChipPicker({
         </div>
       )}
       {error && <FieldError>{error}</FieldError>}
+      {hint && <p className="text-[13px] text-ink-muted leading-snug">{hint}</p>}
     </div>
   );
 }

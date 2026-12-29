@@ -48,13 +48,14 @@ type Table =
 
 /** The SQL files haven't all been run. Only the project's owner can fix it, so say exactly how. */
 export const SCHEMA_ERROR =
-  'Your database needs an update before the app can open. In Supabase, open the SQL Editor and run the files in supabase/migrations that you haven’t run yet, oldest first. Nothing in your ledger is lost.';
+  'Your database needs an update first. In Supabase, open the SQL Editor and run the files in supabase/migrations that you haven’t run yet, oldest first. Nothing in your ledger is lost.';
 
 function describeError(error: { message: string; code?: string }): string {
   if (isConnectionError(error.message)) return CONNECTION_ERROR;
   switch (error.code) {
     case '42P01':
     case '42703':
+    case '42883':
     case 'PGRST202':
     case 'PGRST204':
     case 'PGRST205':
@@ -123,6 +124,26 @@ export async function putInvestmentsBulk(items: Investment[]): Promise<void> {
   if (items.length > 0) await upsert('investments', items.map(investmentRow.to));
 }
 export const deleteInvestmentRecord = (id: string) => remove('investments', id);
+
+/**
+ * Moves a deposit on and adds its entries, together. Undo is the same step backwards, removing them.
+ * Fails if another device got there first.
+ */
+export function saveDepositStep(
+  previous: Investment,
+  next: Investment,
+  { add = [], remove: removeIds = [] }: { add?: Transaction[]; remove?: string[] },
+): Promise<void> {
+  return write(
+    requireSupabase().rpc('save_deposit_step', {
+      p_investment: investmentRow.to(next),
+      p_maturity_date: investmentRow.to(previous).maturity_date,
+      p_interest_paid_to: investmentRow.to(previous).interest_paid_to,
+      p_add: add.map(transactionRow.to),
+      p_remove: removeIds,
+    }),
+  );
+}
 
 export const putCategory = (category: Category) => upsert('categories', [categoryRow.to(category)]);
 /** The database removes the category's budgets with it. */

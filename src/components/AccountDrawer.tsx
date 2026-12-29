@@ -9,12 +9,11 @@ import {
   type AccountType,
   type CurrencyCode,
   type Institution,
-  type InstitutionKind,
 } from '../types';
 import { ACCOUNT_COLORS, accountColorVar } from '../lib/accountColors';
 import { validateAccountDraft } from '../lib/ledger';
 import { AccountIcon } from './AccountIcon';
-import { InstitutionPicker } from './InstitutionPicker';
+import { ChipPicker } from './ChipPicker';
 import { Sheet } from './Sheet';
 import { SignedAmountInput } from './SignedAmountInput';
 import { btnDanger, btnPrimary, btnSecondary, Field, FieldError } from './ui';
@@ -41,7 +40,7 @@ export function AccountDrawer({
   /** Shown inside the sheet, because page-level messages sit behind it. */
   errorMessage?: string;
   onClose: () => void;
-  onAddInstitution: (name: string, kind: InstitutionKind) => Promise<string | null>;
+  onAddInstitution: (name: string) => Promise<string | null>;
   onSave: (payload: {
     id?: string;
     name: string;
@@ -181,11 +180,14 @@ export function AccountDrawer({
       </div>
 
       {accountSupportsInstitution(draft.type) && (
-        <InstitutionPicker
-          kind="bank"
-          label={draft.type === 'card' ? 'Bank or issuer (optional)' : 'Bank (optional)'}
-          hint="Groups this with other accounts and fixed deposits at the same bank."
-          institutions={institutions}
+        <ChipPicker
+          label={draft.type === 'wallet' ? 'Bank or company (optional)' : 'Bank (optional)'}
+          noun="bank"
+          placeholder="e.g. HNB"
+          hint="Banks then shows everything you have there together."
+          optional
+          items={institutions}
+          recentIds={[]}
           value={draft.institutionId}
           onChange={(institutionId) => setDraft({ ...draft, institutionId })}
           onCreate={onAddInstitution}

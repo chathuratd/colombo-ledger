@@ -8,7 +8,6 @@ import {
   Check,
   ChevronRight,
   HandCoins,
-  RefreshCw,
   Sprout,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -26,7 +25,8 @@ import {
   type TransactionType,
 } from '../types';
 import { formatMonthLabel, formatShortDate, toLocalIsoDate } from '../lib/dates';
-import { formatRateBps, getDueFixedDeposits } from '../lib/fixedDeposits';
+import { depositInfo, depositsDue, maturityText } from '../lib/fixedDeposits';
+import type { InstitutionOverview } from '../lib/institutions';
 import { computeMonthlySummary, computeNetWorth, groupTransactionsByDay } from '../lib/ledger';
 import type { Holding, Portfolio } from '../lib/investments';
 import { formatMinor } from '../lib/money';
@@ -34,7 +34,9 @@ import type { PlanTab } from '../lib/navigation';
 import type { OwedSummary } from '../lib/owed';
 import { computeBudgetProgress, computeSafeToSpend, getDueRecurringRules } from '../lib/planning';
 import { AccountBadge } from './AccountIcon';
+import { BanksCard } from './BanksCard';
 import { DayGroupList } from './DayGroupList';
+import { DepositsDueCard } from './DepositsDueCard';
 import { EmptyState } from './FeedbackStates';
 import { GainText, InvestmentBadge } from './InvestmentParts';
 import { OwedAmount } from './OwedView';
@@ -65,6 +67,7 @@ export function OverviewView({
   owed,
   investments,
   portfolio,
+  banks,
   balances,
   currency,
   selectedMonth,
@@ -78,10 +81,13 @@ export function OverviewView({
   onFilterByPerson,
   onFilterByInvestment,
   onOpenInvestments,
+  onOpenDeposit,
+  onOpenBanks,
   onManageAccounts,
   onOpenPlan,
   onRecordRecurring,
-  onMatureFd,
+  onConfirmInterest,
+  onEndDeposit,
 }: {
   accounts: Account[];
   categories: Category[];
@@ -93,6 +99,7 @@ export function OverviewView({
   owed: OwedSummary;
   investments: Investment[];
   portfolio: Portfolio;
+  banks: InstitutionOverview;
   balances: Record<string, number>;
   currency: CurrencyCode;
   selectedMonth: string;
@@ -106,10 +113,14 @@ export function OverviewView({
   onFilterByPerson: (personId: string) => void;
   onFilterByInvestment: (investmentId: string) => void;
   onOpenInvestments: () => void;
+  onOpenDeposit: (holding: Holding) => void;
+  /** Opens one bank, or the list of them. */
+  onOpenBanks: (institutionId?: string) => void;
   onManageAccounts: () => void;
   onOpenPlan: (tab: PlanTab) => void;
   onRecordRecurring: (rule: RecurringRule) => void;
-  onMatureFd: (holding: Holding) => void;
+  onConfirmInterest: (holding: Holding) => void;
+  onEndDeposit: (holding: Holding) => void;
 }) {
   const [safeOpen, setSafeOpen] = useState(false);
   const activeAccounts = accounts.filter((a) => !a.archived);
@@ -122,7 +133,7 @@ export function OverviewView({
   const monthly = computeMonthlySummary(transactions, selectedMonth);
   const budgetRows = computeBudgetProgress(budgets, transactions, categories, selectedMonth);
   const dueReminders = getDueRecurringRules(recurring);
-  const dueFds = getDueFixedDeposits(portfolio.open, toLocalIsoDate());
+  const dueDeposits = depositsDue(portfolio.open);
   const safe = computeSafeToSpend(
     netWorth.totalMinor,
     recurring,
@@ -141,7 +152,7 @@ export function OverviewView({
       .slice(0, RECENT_LIMIT),
   );
 
-  const billsCard = (dueReminders.length > 0 || dueFds.length > 0) && (
+  const dueCards = (dueReminders.length > 0 || dueDeposits.length > 0) && (
     <div className="space-y-4">
       {dueReminders.length > 0 && (
         <section aria-label="Upcoming bills" className={`${card} border-warning/40 p-4 sm:p-5`}>
@@ -183,55 +194,26 @@ export function OverviewView({
           </ul>
         </section>
       )}
-      {dueFds.length > 0 && (
-        <section aria-label="Maturing deposits" className={`${card} border-warning/40 p-4 sm:p-5`}>
-          <div className="flex items-center justify-between gap-2 -mt-2">
-            <h2 className="text-base font-semibold text-ink inline-flex items-center gap-2">
-              <CalendarClock className="w-[18px] h-[18px] text-warning shrink-0" aria-hidden="true" />
-              Maturing deposits
-            </h2>
-            <button type="button" onClick={onOpenInvestments} className={cardLink}>
-              View all
-            </button>
-          </div>
-          <ul className="divide-y divide-rule">
-            {dueFds.slice(0, 2).map((est) => (
-              <li
-                key={est.holding.investment.id}
-                className="py-2.5 last:pb-0 flex items-center justify-between gap-3"
-              >
-                <div className="min-w-0">
-                  <p className="text-[15px] font-medium text-ink leading-snug line-clamp-2">
-                    {est.holding.investment.name}
-                  </p>
-                  <p className="text-[13px] text-ink-muted">
-                    <span
-                      className={`font-semibold ${
-                        est.status === 'matured' ? 'text-expense' : 'text-warning'
-                      }`}
-                    >
-                      {est.statusLabel}
-                    </span>
-                    {' · '}
-                    <span className="tabular-nums">{formatMinor(est.principalMinor, currency)}</span>
-                    {est.holding.investment.interestRateBps !== undefined &&
-                      ` · ${formatRateBps(est.holding.investment.interestRateBps)}`}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onMatureFd(est.holding)}
-                  className={`${btnSoft} shrink-0`}
-                >
-                  <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                  Renew
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <DepositsDueCard
+        due={dueDeposits}
+        currency={currency}
+        canConfirm={activeAccounts.length > 0}
+        limit={2}
+        onViewAll={onOpenInvestments}
+        onOpen={onOpenDeposit}
+        onConfirmInterest={onConfirmInterest}
+        onEndDeposit={onEndDeposit}
+      />
     </div>
+  );
+
+  const banksCard = (
+    <BanksCard
+      overview={banks}
+      currency={currency}
+      onOpen={(institutionId) => onOpenBanks(institutionId)}
+      onOpenAll={() => onOpenBanks()}
+    />
   );
 
   return (
@@ -410,8 +392,9 @@ export function OverviewView({
             </div>
           </section>
 
-          {/* Bills need action, so on phones they come before the activity list */}
-          {billsCard && <div className="lg:hidden">{billsCard}</div>}
+          {/* These need action, so on phones they come before the activity list */}
+          {dueCards && <div className="lg:hidden">{dueCards}</div>}
+          <div className="lg:hidden empty:hidden">{banksCard}</div>
 
           {/* Recent activity */}
           <section aria-labelledby="recent-heading">
@@ -457,8 +440,9 @@ export function OverviewView({
           </section>
         </div>
 
-        <aside aria-label="Accounts, investments, money owed, and budgets" className="min-w-0 space-y-4 lg:sticky lg:top-10">
-          {billsCard && <div className="hidden lg:block">{billsCard}</div>}
+        <aside aria-label="Banks, accounts, investments, money owed, and budgets" className="min-w-0 space-y-4 lg:sticky lg:top-10">
+          {dueCards && <div className="hidden lg:block">{dueCards}</div>}
+          <div className="hidden lg:block empty:hidden">{banksCard}</div>
 
           <section aria-labelledby="accounts-rail-heading" className={`${card} overflow-hidden`}>
             <div className="flex items-center justify-between gap-2 pl-4 sm:pl-5 pr-4 pt-2">
@@ -530,9 +514,11 @@ export function OverviewView({
                     <button
                       type="button"
                       onClick={() =>
-                        holding.entryCount > 0
-                          ? onFilterByInvestment(holding.investment.id)
-                          : onOpenInvestments()
+                        holding.investment.kind === 'fixed_deposit'
+                          ? onOpenDeposit(holding)
+                          : holding.entryCount > 0
+                            ? onFilterByInvestment(holding.investment.id)
+                            : onOpenInvestments()
                       }
                       className="w-full min-h-14 px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-subtle/60 active:bg-subtle transition-colors"
                     >
@@ -541,11 +527,17 @@ export function OverviewView({
                         <span className="block text-[15px] font-medium text-ink break-words">
                           {holding.investment.name}
                         </span>
-                        <GainText
-                          gainMinor={holding.gainMinor}
-                          costMinor={holding.costMinor}
-                          currency={currency}
-                        />
+                        {holding.investment.kind === 'fixed_deposit' ? (
+                          <span className="block text-[13px] text-ink-muted">
+                            {maturityText(depositInfo(holding)) || 'Fixed deposit'}
+                          </span>
+                        ) : (
+                          <GainText
+                            gainMinor={holding.gainMinor}
+                            costMinor={holding.costMinor}
+                            currency={currency}
+                          />
+                        )}
                       </span>
                       <span className="tabular-amount text-[15px] font-semibold text-ink shrink-0">
                         {formatMinor(holding.valueMinor, currency, { hideCurrency: true })}

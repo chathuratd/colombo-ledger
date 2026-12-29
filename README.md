@@ -79,6 +79,10 @@ Create the tables in **one** of these ways:
   1. `20261228170000_create_ledger.sql` creates the tables.
   2. `20261228220000_owed_archive_merge.sql` adds money owed, archived accounts and merging categories.
   3. `20261229090000_investments.sql` adds investments, such as unit trusts, shares and fixed deposits.
+  4. `20261230013000_institutions_and_fd_details.sql` adds banks and companies, and the terms of a fixed
+     deposit.
+  5. `20261230160000_deposit_interest_and_shared_institutions.sql` adds tax on interest and confirming it,
+     and keeps every bank and company in one list.
 - **With the Supabase CLI**, which reads `SUPABASE_DB_PASSWORD` from your terminal's environment:
 
   ```
@@ -105,6 +109,24 @@ rest). Units and unit prices are kept with four decimals, as whole numbers in `b
   spending or income. Dividends and interest are income.
 - **Prices:** you enter them yourself. Nothing is looked up online.
 - **Gain:** what it's worth now, less the average cost of what you still hold.
+
+## Fixed deposits
+
+A deposit can have a yearly rate, a tax rate, a start and a maturity date, and a way its interest is paid:
+at maturity, or added or paid out every month, quarter or year.
+
+- **Interest is an estimate until you confirm it.** It's worked out on a 365-day year, after tax, and isn't
+  in any total before that. When interest is due or a deposit matures, Home asks for the bank's figure.
+- **Nothing renews by itself.** Renewing starts a new term from the day the last one ended, and either keeps
+  the interest in the deposit or pays it into an account. Closing pays everything into an account.
+- Each confirmation is saved in one step by `save_deposit_step`, which refuses if the deposit has already
+  moved on, so the same interest can't be recorded twice.
+
+## Banks and companies
+
+One list holds every bank, broker and fund company. Each has a page with its accounts, cards, deposits and
+investments, and what they add up to. Open it from Home, or from the side menu on a computer. A bank can be
+deleted once nothing uses it.
 
 ## Email sign-in
 

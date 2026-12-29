@@ -23,21 +23,18 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
     {
       id: 'inst-sampath',
       name: 'Sampath Bank',
-      kind: 'bank',
       createdAt: now,
       updatedAt: now,
     },
     {
       id: 'inst-commercial',
       name: 'Commercial Bank',
-      kind: 'bank',
       createdAt: now,
       updatedAt: now,
     },
     {
       id: 'inst-ndb-wealth',
       name: 'NDB Wealth',
-      kind: 'investment',
       createdAt: now,
       updatedAt: now,
     },
@@ -531,8 +528,7 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
       kind: 'fixed_deposit',
       openingUnitsE4: 0,
       openingCostMinor: 10000000, // LKR 100,000
-      gainMinor: 480000, // LKR 4,800 of interest so far
-      valuedOn: shiftIsoDate(todayIso, -1),
+      gainMinor: 0,
       institutionId: 'inst-sampath',
       interestRateBps: 950, // 9.50%
       termValue: 12,
@@ -541,7 +537,8 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
       maturityDate: shiftIsoDate(todayIso, 185),
       interestMethod: 'simple',
       interestPayout: 'at_maturity',
-      reminderDaysBefore: 14,
+      interestTaxBps: 1000, // 10%
+      reminderDaysBefore: 7,
       renewalMode: 'manual',
       maturityAccountId: 'acc-sampath',
       createdAt: now,

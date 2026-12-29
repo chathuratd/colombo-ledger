@@ -71,3 +71,9 @@ export function formatShortDate(isoDate: string): string {
   const dt = new Date(y, m - 1, d);
   return new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short' }).format(dt);
 }
+
+/** The same, with the year added unless it is this year. */
+export function formatDateWithYear(isoDate: string, todayIso: string = toLocalIsoDate()): string {
+  const short = formatShortDate(isoDate);
+  return isoDate.slice(0, 4) === todayIso.slice(0, 4) ? short : `${short}, ${isoDate.slice(0, 4)}`;
+}

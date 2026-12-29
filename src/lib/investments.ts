@@ -26,6 +26,7 @@ export interface Holding {
   realizedMinor: number;
   /** Dividends and interest received. */
   incomeMinor: number;
+  incomeEntries: Array<Pick<Transaction, 'date' | 'amountMinor'>>;
   entryCount: number;
   /** Date of the latest entry that has happened, or empty. */
   lastDate: string;
@@ -152,6 +153,7 @@ export function computePortfolio(
       (sum, tx) => sum + (tx.type === 'buy' ? tx.amountMinor : -tx.amountMinor),
       investment.openingCostMinor,
     );
+    const incomeEntries = happened.filter((tx) => tx.type === 'income');
     const position = tracksUnits(investment.kind)
       ? unitHolding(investment, trades, currency)
       : plainHolding(investment, netInMinor);
@@ -161,7 +163,8 @@ export function computePortfolio(
       netInMinor,
       gainMinor: position.valueMinor - position.costMinor,
       realizedMinor: position.costMinor - netInMinor,
-      incomeMinor: happened.reduce((sum, tx) => (tx.type === 'income' ? sum + tx.amountMinor : sum), 0),
+      incomeMinor: incomeEntries.reduce((sum, tx) => sum + tx.amountMinor, 0),
+      incomeEntries,
       entryCount: entries.length,
       lastDate: happened.reduce((last, tx) => (tx.date > last ? tx.date : last), ''),
     };

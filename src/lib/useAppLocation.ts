@@ -59,10 +59,10 @@ export function useAppLocation() {
   }, [location]);
 
   const navigate = useCallback((target: Partial<AppLocation>) => {
-    const next: AppLocation = { ...locationRef.current, ...target };
+    const next: AppLocation = { ...locationRef.current, institutionId: undefined, ...target };
     const current = locationRef.current;
 
-    if (next.route === current.route) {
+    if (next.route === current.route && next.institutionId === current.institutionId) {
       if (next.planTab !== current.planTab) {
         // Tabs inside a page replace the entry so Back leaves the page in one step.
         window.history.replaceState(window.history.state, '', toHash(next));
@@ -88,6 +88,7 @@ export function useAppLocation() {
 
   const goBack = useCallback(() => {
     if ((readHistoryState().depth ?? 0) > 0) window.history.back();
+    else if (locationRef.current.institutionId) navigate({ route: 'institutions' });
     else navigate({ route: 'overview' });
   }, [navigate]);
 

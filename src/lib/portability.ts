@@ -1,11 +1,10 @@
 import { accountColorOf } from './accountColors';
 import {
   CURRENCIES,
-  FD_INTEREST_METHOD_LABELS,
-  FD_INTEREST_PAYOUT_LABELS,
+  FD_INTEREST_METHODS,
+  FD_INTEREST_PAYOUTS,
   FD_RENEWAL_MODE_LABELS,
   FD_TERM_UNIT_LABELS,
-  INSTITUTION_KIND_LABELS,
   INVESTMENT_KIND_LABELS,
   TRANSACTION_TYPE_LABELS,
   type Account,
@@ -424,7 +423,7 @@ export function parseTransactionsCsv(
 
 export interface FullLedgerBackup {
   app: 'colombo-ledger';
-  version: 5;
+  version: 6;
   exportedAt: string;
   data: {
     institutions: Institution[];
@@ -443,7 +442,7 @@ export interface FullLedgerBackup {
 export function serializeBackupJson(data: FullLedgerBackup['data']): string {
   const payload: FullLedgerBackup = {
     app: 'colombo-ledger',
-    version: 5,
+    version: 6,
     exportedAt: new Date().toISOString(),
     data,
   };
@@ -566,8 +565,7 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
       !isRecord(inst) ||
       !isString(inst.id) ||
       !isString(inst.name) ||
-      !inst.name.trim() ||
-      !Object.hasOwn(INSTITUTION_KIND_LABELS, String(inst.kind))
+      !inst.name.trim()
     ) {
       return { ok: false, error: 'Backup contains an invalid institution record.' };
     }
@@ -597,11 +595,15 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
       !(i.termUnit === undefined || Object.hasOwn(FD_TERM_UNIT_LABELS, String(i.termUnit))) ||
       !(
         i.interestMethod === undefined ||
-        Object.hasOwn(FD_INTEREST_METHOD_LABELS, String(i.interestMethod))
+        (FD_INTEREST_METHODS as unknown[]).includes(i.interestMethod)
       ) ||
       !(
         i.interestPayout === undefined ||
-        Object.hasOwn(FD_INTEREST_PAYOUT_LABELS, String(i.interestPayout))
+        (FD_INTEREST_PAYOUTS as unknown[]).includes(i.interestPayout)
+      ) ||
+      !(
+        i.interestTaxBps === undefined ||
+        (isInteger(i.interestTaxBps) && i.interestTaxBps >= 0 && i.interestTaxBps <= 10000)
       ) ||
       !(
         i.renewalMode === undefined ||
@@ -657,10 +659,17 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
     ok: true,
     backup: {
       app: 'colombo-ledger',
-      version: 5,
+      version: 6,
       exportedAt: isString(raw.exportedAt) ? raw.exportedAt : new Date().toISOString(),
       data: {
-        institutions: institutions as Institution[],
+        // Version 5 backups say which of two lists each one was in. There is one list now.
+        institutions: (institutions as Institution[]).map(({ id, name, note, createdAt, updatedAt }) => ({
+          id,
+          name,
+          ...(note && { note }),
+          createdAt,
+          updatedAt,
+        })),
         // Backups from before account colours get one that fits the account type.
         accounts: (accounts as Account[]).map((acc) => ({
           ...acc,

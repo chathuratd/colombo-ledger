@@ -12,13 +12,13 @@ import {
   Sun,
   Trash2,
   Upload,
+  Landmark,
   Wallet,
   type LucideIcon,
 } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
 import {
   CURRENCIES,
-  INSTITUTION_KIND_LABELS,
   TRANSACTION_TYPE_LABELS,
   type Account,
   type Budget,
@@ -26,7 +26,6 @@ import {
   type CategoryKind,
   type CurrencyCode,
   type Institution,
-  type InstitutionKind,
   type Investment,
   type Person,
   type RecurringRule,
@@ -35,7 +34,6 @@ import {
   type Transaction,
 } from '../types';
 import { formatShortDate, toLocalIsoDate } from '../lib/dates';
-import { countInstitutionUse, institutionsOfKind } from '../lib/institutions';
 import { formatMinor } from '../lib/money';
 import {
   listUnknownCategories,
@@ -73,159 +71,6 @@ const KIND_OPTIONS = [
   { value: 'expense' as CategoryKind, label: 'Expense' },
   { value: 'income' as CategoryKind, label: 'Income' },
 ];
-
-const INSTITUTION_KIND_OPTIONS = [
-  { value: 'bank' as InstitutionKind, label: 'Banks' },
-  { value: 'investment' as InstitutionKind, label: 'Investments' },
-];
-
-/** Adds, renames, or deletes a bank or investment institution. Give it a new `key` per opening. */
-function InstitutionSheet({
-  open,
-  onClose,
-  institution,
-  initialKind,
-  institutions,
-  usedAccounts,
-  usedInvestments,
-  onAdd,
-  onRename,
-  onDelete,
-}: {
-  open: boolean;
-  onClose: () => void;
-  institution?: Institution;
-  initialKind: InstitutionKind;
-  institutions: Institution[];
-  usedAccounts: number;
-  usedInvestments: number;
-  onAdd: (name: string, kind: InstitutionKind) => Promise<string | null>;
-  onRename: (id: string, name: string) => Promise<boolean>;
-  onDelete: (id: string) => Promise<boolean>;
-}) {
-  const nameRef = useRef<HTMLInputElement>(null);
-  const [name, setName] = useState(institution?.name ?? '');
-  const [kind, setKind] = useState<InstitutionKind>(institution?.kind ?? initialKind);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const usedTotal = usedAccounts + usedInvestments;
-  const noun = kind === 'bank' ? 'bank' : 'institution';
-
-  async function submit() {
-    const trimmed = name.trim();
-    if (!trimmed) {
-      setError(`Enter a ${noun} name.`);
-      return;
-    }
-    const taken = institutions.some(
-      (i) => i.id !== institution?.id && i.kind === kind && i.name.toLowerCase() === trimmed.toLowerCase(),
-    );
-    if (taken) {
-      setError(`You already have a ${noun} called “${trimmed}”.`);
-      return;
-    }
-    setBusy(true);
-    const done = institution
-      ? await onRename(institution.id, trimmed)
-      : (await onAdd(trimmed, kind)) !== null;
-    setBusy(false);
-    if (done) onClose();
-    else setError('That didn’t save. Please try again.');
-  }
-
-  async function handleDelete() {
-    if (!institution || usedTotal > 0) return;
-    setBusy(true);
-    const done = await onDelete(institution.id);
-    setBusy(false);
-    if (done) onClose();
-    else setError('That didn’t delete. Please try again.');
-  }
-
-  return (
-    <Sheet
-      open={open}
-      onClose={onClose}
-      title={institution ? `Edit ${INSTITUTION_KIND_LABELS[institution.kind].toLowerCase()}` : `Add ${noun}`}
-      closeLabel="Close institution form"
-      initialFocusRef={nameRef}
-      onSubmit={() => void submit()}
-      footer={
-        <>
-          {institution ? (
-            <button
-              type="button"
-              disabled={busy || usedTotal > 0}
-              onClick={() => void handleDelete()}
-              className={btnDanger}
-            >
-              <Trash2 className="w-4 h-4" aria-hidden="true" />
-              Delete
-            </button>
-          ) : (
-            <button type="button" onClick={onClose} className={btnSecondary}>
-              Cancel
-            </button>
-          )}
-          <button type="submit" disabled={busy} className={`${btnPrimary} flex-1`}>
-            {busy ? 'Saving…' : institution ? 'Save' : `Add ${noun}`}
-          </button>
-        </>
-      }
-    >
-      <Field label="Name" error={error}>
-        {(control) => (
-          <input
-            {...control}
-            ref={nameRef}
-            type="text"
-            autoComplete="off"
-            maxLength={80}
-            value={name}
-            onChange={(e) => {
-              setName(e.target.value);
-              setError('');
-            }}
-            placeholder={kind === 'bank' ? 'e.g. HNB, Sampath Bank' : 'e.g. CAL, NDB Wealth'}
-          />
-        )}
-      </Field>
-      {!institution && (
-        <div className="space-y-1.5">
-          <p className="text-[13px] font-semibold text-ink-secondary">Group</p>
-          <Segmented
-            label="Institution group"
-            options={INSTITUTION_KIND_OPTIONS}
-            value={kind}
-            onChange={(next) => {
-              setKind(next);
-              setError('');
-            }}
-          />
-          <p className="text-[13px] text-ink-muted leading-snug">
-            {kind === 'bank'
-              ? 'Used for bank accounts, cards, and fixed deposits.'
-              : 'Used for unit trusts, shares, and other investments.'}
-          </p>
-        </div>
-      )}
-      {institution && usedTotal > 0 && (
-        <p className="text-sm text-ink-muted bg-subtle p-3.5 rounded-2xl leading-relaxed">
-          Used by{' '}
-          {[
-            usedAccounts > 0 && `${usedAccounts} ${usedAccounts === 1 ? 'account' : 'accounts'}`,
-            usedInvestments > 0 &&
-              `${usedInvestments} ${usedInvestments === 1 ? 'investment' : 'investments'}`,
-          ]
-            .filter(Boolean)
-            .join(' and ')}
-          . Remove those links before deleting it.
-        </p>
-      )}
-    </Sheet>
-  );
-}
 
 function downloadTextFile(filename: string, content: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
@@ -574,9 +419,7 @@ export function SettingsView({
   onCurrencyChange,
   onThemeChange,
   onManageAccounts,
-  onAddInstitution,
-  onRenameInstitution,
-  onDeleteInstitution,
+  onManageBanks,
   onAddCategory,
   onRenameCategory,
   onMergeCategory,
@@ -603,10 +446,7 @@ export function SettingsView({
   onCurrencyChange: (code: CurrencyCode) => void;
   onThemeChange: (mode: ThemeMode) => void;
   onManageAccounts: () => void;
-  onAddInstitution: (name: string, kind: InstitutionKind) => Promise<string | null>;
-  onRenameInstitution: (id: string, name: string) => Promise<boolean>;
-  onDeleteInstitution: (id: string) => Promise<boolean>;
-  /** These resolve to false when saving failed. */
+  onManageBanks: () => void;
   onAddCategory: (name: string, kind: CategoryKind) => Promise<boolean>;
   onRenameCategory: (id: string, name: string) => Promise<boolean>;
   onMergeCategory: (fromId: string, intoId: string) => Promise<boolean>;
@@ -621,17 +461,11 @@ export function SettingsView({
   onStartEmpty: () => Promise<boolean>;
 }) {
   const [listKind, setListKind] = useState<CategoryKind>('expense');
-  const [institutionKind, setInstitutionKind] = useState<InstitutionKind>('bank');
   // Sheets stay mounted while they animate out; a new id resets the form on each open.
   const [categorySheet, setCategorySheet] = useState<{
     id: number;
     open: boolean;
     category?: Category;
-  } | null>(null);
-  const [institutionSheet, setInstitutionSheet] = useState<{
-    id: number;
-    open: boolean;
-    institution?: Institution;
   } | null>(null);
   const [dataSheet, setDataSheet] = useState<{ open: boolean; target: DataSheet } | null>(null);
   const [includeDuplicates, setIncludeDuplicates] = useState(false);
@@ -647,12 +481,9 @@ export function SettingsView({
 
   const activeAccountCount = accounts.filter((a) => !a.archived).length;
   const visibleCategories = categories.filter((c) => c.kind === listKind);
-  const visibleInstitutions = institutionsOfKind(institutions, institutionKind);
 
   const openCategory = (category?: Category) =>
     setCategorySheet((prev) => ({ id: (prev?.id ?? 0) + 1, open: true, category }));
-  const openInstitution = (institution?: Institution) =>
-    setInstitutionSheet((prev) => ({ id: (prev?.id ?? 0) + 1, open: true, institution }));
   const openDataSheet = (target: DataSheet) => {
     setDataNotice(null);
     setDataError('');
@@ -795,12 +626,18 @@ export function SettingsView({
         {signOutError && <FieldError>{signOutError}</FieldError>}
       </section>
 
-      <section aria-label="Accounts" className={`md:hidden ${card} overflow-hidden`}>
+      <section aria-label="Accounts and banks" className={`md:hidden ${card} divide-y divide-rule overflow-hidden`}>
         <SettingsRow
           icon={Wallet}
           title="Accounts"
           description={`${activeAccountCount} ${activeAccountCount === 1 ? 'account' : 'accounts'}`}
           onClick={onManageAccounts}
+        />
+        <SettingsRow
+          icon={Landmark}
+          title="Banks and companies"
+          description={institutions.length === 0 ? 'None added yet' : `${institutions.length} added`}
+          onClick={onManageBanks}
         />
       </section>
 
@@ -874,61 +711,6 @@ export function SettingsView({
                         {usedCount === 0
                           ? 'Unused'
                           : `${usedCount} ${usedCount === 1 ? 'entry' : 'entries'}`}
-                      </span>
-                      <ChevronRight className="w-[18px] h-[18px] text-ink-muted shrink-0" aria-hidden="true" />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      </section>
-
-      <section aria-labelledby="institutions-heading">
-        <SectionBar
-          id="institutions-heading"
-          title="Banks & institutions"
-          action={
-            <button type="button" onClick={() => openInstitution()} className={btnSoft}>
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              Add
-            </button>
-          }
-        />
-        <div className={`${card} overflow-hidden`}>
-          <div className="p-3 border-b border-rule">
-            <Segmented
-              label="Institution list"
-              options={INSTITUTION_KIND_OPTIONS}
-              value={institutionKind}
-              onChange={setInstitutionKind}
-            />
-          </div>
-          {visibleInstitutions.length === 0 ? (
-            <p className="p-4 text-sm text-ink-muted">
-              {institutionKind === 'bank'
-                ? 'No banks yet. Add one here or when creating a bank account, card, or fixed deposit.'
-                : 'No investment institutions yet. Add providers like CAL or NDB Wealth.'}
-            </p>
-          ) : (
-            <ul className="divide-y divide-rule">
-              {visibleInstitutions.map((inst) => {
-                const use = countInstitutionUse(inst.id, accounts, investments);
-                return (
-                  <li key={inst.id}>
-                    <button
-                      type="button"
-                      onClick={() => openInstitution(inst)}
-                      className="w-full min-h-13 px-4 py-2 flex items-center gap-3 text-left hover:bg-subtle/60 active:bg-subtle transition-colors"
-                    >
-                      <span className="min-w-0 flex-1 text-[15px] font-medium text-ink break-words">
-                        {inst.name}
-                      </span>
-                      <span className="text-[13px] text-ink-muted whitespace-nowrap">
-                        {use.total === 0
-                          ? 'Unused'
-                          : `${use.total} ${use.total === 1 ? 'item' : 'items'}`}
                       </span>
                       <ChevronRight className="w-[18px] h-[18px] text-ink-muted shrink-0" aria-hidden="true" />
                     </button>
@@ -1038,27 +820,6 @@ export function SettingsView({
         ))}
       </section>
 
-      {institutionSheet && (() => {
-        const use = institutionSheet.institution
-          ? countInstitutionUse(institutionSheet.institution.id, accounts, investments)
-          : { accounts: 0, investments: 0, total: 0 };
-        return (
-          <InstitutionSheet
-            key={institutionSheet.id}
-            open={institutionSheet.open}
-            onClose={() => setInstitutionSheet((prev) => prev && { ...prev, open: false })}
-            institution={institutionSheet.institution}
-            initialKind={institutionKind}
-            institutions={institutions}
-            usedAccounts={use.accounts}
-            usedInvestments={use.investments}
-            onAdd={onAddInstitution}
-            onRename={onRenameInstitution}
-            onDelete={onDeleteInstitution}
-          />
-        );
-      })()}
-
       {categorySheet && (
         <CategorySheet
           key={categorySheet.id}
@@ -1107,7 +868,7 @@ export function SettingsView({
               This replaces everything in this ledger and can’t be undone. The backup contains:
             </p>
             <ul className="text-[15px] text-ink space-y-1">
-              <li>{target.backup.data.institutions.length} banks and institutions</li>
+              <li>{target.backup.data.institutions.length} banks and companies</li>
               <li>{target.backup.data.accounts.length} accounts</li>
               <li>{target.backup.data.transactions.length} entries</li>
               <li>{target.backup.data.budgets.length} budgets</li>

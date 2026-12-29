@@ -11,13 +11,13 @@ import type {
 } from '../types';
 import {
   accountSupportsInstitution,
-  institutionKindForInvestment,
   isOwedType,
   isTradeType,
   tracksUnits,
 } from '../types';
 import { accountColorOf } from './accountColors';
 import { isCalendarDate } from './dates';
+import { joinSameNames } from './institutions';
 import { dueDayOf } from './planning';
 
 /** Everything in a ledger except settings. */
@@ -40,7 +40,6 @@ type Nullable<T> = T | null;
 export interface InstitutionRow {
   id: string;
   name: string;
-  kind: Institution['kind'];
   note: Nullable<string>;
   created_at: string;
   updated_at: string;
@@ -86,6 +85,8 @@ export interface InvestmentRow {
   maturity_date: Nullable<string>;
   interest_method: Nullable<Investment['interestMethod']>;
   interest_payout: Nullable<Investment['interestPayout']>;
+  interest_tax_bps: Nullable<number>;
+  interest_paid_to: Nullable<string>;
   reminder_days_before: Nullable<number>;
   renewal_mode: Nullable<Investment['renewalMode']>;
   maturity_account_id: Nullable<string>;
@@ -170,7 +171,6 @@ export const institutionRow = {
   to: (i: Institution): InstitutionRow => ({
     id: i.id,
     name: i.name,
-    kind: i.kind,
     note: orNull(i.note),
     created_at: timestamp(i.createdAt),
     updated_at: timestamp(i.updatedAt),
@@ -178,7 +178,6 @@ export const institutionRow = {
   from: (r: InstitutionRow): Institution => ({
     id: r.id,
     name: r.name,
-    kind: r.kind,
     note: orUndefined(r.note),
     createdAt: timestamp(r.created_at),
     updatedAt: timestamp(r.updated_at),
@@ -254,6 +253,8 @@ export const investmentRow = {
       maturity_date: isFd ? orNull(i.maturityDate) : null,
       interest_method: isFd ? (i.interestMethod ?? null) : null,
       interest_payout: isFd ? (i.interestPayout ?? null) : null,
+      interest_tax_bps: isFd ? (i.interestTaxBps ?? null) : null,
+      interest_paid_to: isFd ? orNull(i.interestPaidTo) : null,
       reminder_days_before: isFd ? (i.reminderDaysBefore ?? null) : null,
       renewal_mode: isFd ? (i.renewalMode ?? null) : null,
       maturity_account_id: isFd ? orNull(i.maturityAccountId) : null,
@@ -279,6 +280,8 @@ export const investmentRow = {
     maturityDate: orUndefined(r.maturity_date),
     interestMethod: r.interest_method ?? undefined,
     interestPayout: r.interest_payout ?? undefined,
+    interestTaxBps: r.interest_tax_bps ?? undefined,
+    interestPaidTo: orUndefined(r.interest_paid_to),
     reminderDaysBefore: r.reminder_days_before ?? undefined,
     renewalMode: r.renewal_mode ?? undefined,
     maturityAccountId: orUndefined(r.maturity_account_id),
@@ -442,12 +445,7 @@ export function toLedgerPayload(data: LedgerData) {
  */
 export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped: string[] } {
   const skipped: string[] = [];
-  const institutionById = new Map(data.institutions.map((i) => [i.id, i]));
-  const knownInstitution = (id: string | undefined, expectedKind: Institution['kind']) => {
-    if (!id) return undefined;
-    const found = institutionById.get(id);
-    return found && found.kind === expectedKind ? id : undefined;
-  };
+  const { institutions, keptId } = joinSameNames(data.institutions);
   const accountIds = new Set(data.accounts.map((a) => a.id));
   const categoryIds = new Set(data.categories.map((c) => c.id));
   const personIds = new Set(data.people.map((p) => p.id));
@@ -501,14 +499,12 @@ export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped:
   return {
     skipped,
     data: {
-      institutions: data.institutions,
+      institutions,
       accounts: data.accounts.map((a) => ({
         ...a,
         color: accountColorOf(a),
         archived: Boolean(a.archived),
-        institutionId: accountSupportsInstitution(a.type)
-          ? knownInstitution(a.institutionId, 'bank')
-          : undefined,
+        institutionId: accountSupportsInstitution(a.type) ? keptId(a.institutionId) : undefined,
       })),
       categories: data.categories,
       transactions: transactions.map((t) => ({
@@ -525,8 +521,7 @@ export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped:
       })),
       people: data.people,
       investments: data.investments.map((i) => {
-        const expectedKind = institutionKindForInvestment(i.kind);
-        const institutionId = knownInstitution(i.institutionId, expectedKind);
+        const institutionId = keptId(i.institutionId);
         if (i.kind !== 'fixed_deposit') {
           return {
             ...i,
@@ -539,6 +534,8 @@ export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped:
             maturityDate: undefined,
             interestMethod: undefined,
             interestPayout: undefined,
+            interestTaxBps: undefined,
+            interestPaidTo: undefined,
             reminderDaysBefore: undefined,
             renewalMode: undefined,
             maturityAccountId: undefined,
@@ -557,6 +554,7 @@ export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped:
           termUnit: hasTerm ? i.termUnit : undefined,
           startDate,
           maturityDate,
+          interestPaidTo: isCalendarDate(i.interestPaidTo) ? i.interestPaidTo : undefined,
           maturityAccountId:
             i.maturityAccountId && accountIds.has(i.maturityAccountId)
               ? i.maturityAccountId
