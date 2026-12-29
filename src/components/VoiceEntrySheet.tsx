@@ -14,22 +14,29 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ACCOUNT_TYPE_LABELS,
+  accountSupportsInstitution,
   CURRENCIES,
   INVESTMENT_KIND_LABELS,
   isOwedType,
   isTradeType,
   type Account,
+  type AccountType,
   type Category,
   type CurrencyCode,
+  type Institution,
   type Investment,
   type InvestmentKind,
   type Person,
   type Transaction,
 } from '../types';
-import { formatShortDate, toLocalIsoDate } from '../lib/dates';
+import { formatDateWithYear, formatShortDate, toLocalIsoDate } from '../lib/dates';
+import { formatRateBps } from '../lib/fixedDeposits';
+import { findInstitutionByName } from '../lib/institutions';
 import { findInvestmentByName, type Holding } from '../lib/investments';
 import { describeTrade } from '../lib/investmentText';
 import { accountDirection } from '../lib/ledger';
+import type { BalanceFor } from '../lib/lowBalance';
 import { formatMinor } from '../lib/money';
 import { describeOwedEntry } from '../lib/owedText';
 import { requireSupabase } from '../lib/supabase';
@@ -39,6 +46,8 @@ import {
   blobToBase64,
   draftHasUnits,
   findDuplicateMatches,
+  findLowBalances,
+  isEntryDraft,
   isInvestmentDraft,
   isInvestmentUpdate,
   normalizeVoiceItems,
@@ -52,9 +61,12 @@ import {
   type VoiceDraftItem,
   type VoiceDraftType,
 } from '../lib/voice';
+import { asksForBank, asksForTerms, type DepositTerms } from '../lib/voiceDetails';
+import { AccountIcon } from './AccountIcon';
 import { EntryIcon } from './EntryIcon';
 import { Sheet } from './Sheet';
 import { btnDanger, btnPrimary, btnSecondary, btnSoft, card, Field, Segmented } from './ui';
+import { VoiceAccountFields, VoiceBankField, VoiceTermsFields } from './VoiceDetailFields';
 
 const EXAMPLE_TEXT_EN =
   'Took a tuk to work for 450, had lunch for 800, no it was 900, paid the 3,500 electricity bill from my bank, Nimal gave me back 2,000, bought groceries, and went for a walk.';
@@ -65,6 +77,11 @@ const INVEST_EXAMPLE_EN =
   'I already have 2,000 units of Growth Fund that cost 45,000. Yesterday I bought 100 more units at 25.30 from my bank, and the price is 26.10 today.';
 const INVEST_EXAMPLE_SI =
   'මට Growth Fund එකේ ඒකක 2,000ක් දැනටමත් තියෙනවා, ඒවට 45,000ක් ගියා. ඊයේ බැංකුවෙන් තව ඒකක 100ක් 25.30 ගානේ ගත්තා. අද ඒකකයක මිල 26.10යි.';
+
+const DEPOSIT_EXAMPLE_EN =
+  'I opened a fixed deposit at Sampath with 500,000 from my bank, for one year at 10%, with 5% tax.';
+const DEPOSIT_EXAMPLE_SI =
+  'බැංකුවෙන් 500,000ක් අරන් සම්පත් එකේ අවුරුද්දක ස්ථාවර තැන්පතුවක් දැම්මා, පොලිය 10%යි, බද්ද 5%යි.';
 
 const VOICE_LANG_STORAGE_KEY = 'colombo-ledger-voice-lang';
 /** Web hosts refuse uploads over about 4.5 MB. Three minutes fits even at a high bitrate. */
@@ -108,16 +125,27 @@ export interface ApprovedVoiceItem {
   investmentKind?: InvestmentKind;
   unitsE4?: number;
   priceE4?: number;
+  /** The bank or company of a new investment or account. May be a new one too. */
+  institutionName?: string;
+  terms?: DepositTerms;
+  /** For a new account, which starts with `amountMinor` in it, or owed on it for a card. */
+  accountName?: string;
+  accountType?: AccountType;
   date: string;
   note: string;
 }
 
 function toPayload(
   item: VoiceDraftItem,
-  { amountMinor = 0, unitsE4, priceE4 }: DraftApprovalCheck,
+  { amountMinor = 0, unitsE4, priceE4, terms }: DraftApprovalCheck,
+  investments: Investment[],
 ): ApprovedVoiceItem {
   const investmentName =
     isInvestmentDraft(item.type) || item.type === 'income' ? item.investmentName.trim() : '';
+  const isAccount = item.type === 'account';
+  const hasBank = isAccount
+    ? accountSupportsInstitution(item.accountType)
+    : asksForBank(item, findInvestmentByName(investments, investmentName));
   return {
     type: item.type,
     amountMinor,
@@ -129,6 +157,10 @@ function toPayload(
     investmentKind: item.investmentKind,
     unitsE4,
     priceE4,
+    institutionName: (hasBank && item.institutionName.trim()) || undefined,
+    terms,
+    accountName: isAccount ? item.accountName.trim() : undefined,
+    accountType: isAccount ? item.accountType : undefined,
     date: item.date,
     note: item.note.trim(),
   };
@@ -182,7 +214,9 @@ export function VoiceEntrySheet({
   categories,
   people,
   investments,
+  institutions,
   holdings: holdingsById,
+  balanceFor,
   transactions,
   currency,
   onClose,
@@ -194,7 +228,9 @@ export function VoiceEntrySheet({
   categories: Category[];
   people: Person[];
   investments: Investment[];
+  institutions: Institution[];
   holdings: Record<string, Holding>;
+  balanceFor: BalanceFor;
   transactions: Transaction[];
   currency: CurrencyCode;
   onClose: () => void;
@@ -328,6 +364,7 @@ export function VoiceEntrySheet({
           categories: categories.map((c) => ({ id: c.id, name: c.name, kind: c.kind })),
           people: people.map((p) => p.name),
           investments: investments.map((i) => ({ name: i.name, kind: i.kind })),
+          institutions: institutions.map((i) => i.name),
         };
 
         if (mode === 'audio' && targetAudio) {
@@ -383,6 +420,7 @@ export function VoiceEntrySheet({
           currency,
           todayIso,
           holdings,
+          institutions,
         );
 
         setTranscript(parsedTranscript);
@@ -430,6 +468,7 @@ export function VoiceEntrySheet({
       people,
       investments,
       holdings,
+      institutions,
     ],
   );
 
@@ -583,7 +622,7 @@ export function VoiceEntrySheet({
     setDrafts((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
-        const next = applyInvestmentEdit({ ...item, ...patch }, patch, currency, investments);
+        const next = applyInvestmentEdit(item, patch, currency, investments);
         // Clear resolved uncertainty markers automatically as the user edits.
         const remaining = new Set(next.uncertainFields);
         if ('amountInput' in patch && next.amountInput.trim() !== '') remaining.delete('amount');
@@ -593,7 +632,11 @@ export function VoiceEntrySheet({
         if ('personName' in patch && next.personName.trim()) remaining.delete('person');
         if ('date' in patch && next.date) remaining.delete('date');
         if ('investmentName' in patch && next.investmentName.trim()) remaining.delete('investment');
-        if ('unitsInput' in patch || 'priceInput' in patch) {
+        if ('institutionName' in patch) remaining.delete('bank');
+        if ('rateInput' in patch || 'taxInput' in patch || 'startDate' in patch || 'maturityDate' in patch) {
+          remaining.delete('terms');
+        }
+        if ('unitsInput' in patch || 'priceInput' in patch || 'startDate' in patch) {
           remaining.delete('units');
           // The figures are the person's own now, so nothing said about them applies.
           next.question = null;
@@ -605,7 +648,7 @@ export function VoiceEntrySheet({
             if (!next.toAccountId || next.toAccountId === next.accountId) {
               next.toAccountId = accounts.find((a) => a.id !== next.accountId)?.id ?? '';
             }
-          } else if (isOwedType(next.type) || isInvestmentDraft(next.type)) {
+          } else if (isOwedType(next.type) || isInvestmentDraft(next.type) || next.type === 'account') {
             next.toAccountId = '';
             next.categoryId = '';
           } else {
@@ -615,10 +658,15 @@ export function VoiceEntrySheet({
               next.categoryId = categories.find((c) => c.kind === kind)?.id ?? '';
             }
           }
-          if (isInvestmentUpdate(next.type)) remaining.delete('account');
+          if (!isEntryDraft(next.type)) remaining.delete('account');
+          if (next.type === 'account') {
+            remaining.delete('amount');
+            next.question = null;
+          }
           if (!isInvestmentDraft(next.type)) {
             remaining.delete('investment');
             remaining.delete('units');
+            remaining.delete('terms');
           }
         }
         next.uncertainFields = Array.from(remaining);
@@ -655,6 +703,11 @@ export function VoiceEntrySheet({
     return map;
   }, [pendingDrafts, currency, transactions, people, investments]);
 
+  const lowBalanceById = useMemo(
+    () => findLowBalances(pendingDrafts, accounts, balanceFor, currency),
+    [pendingDrafts, accounts, balanceFor, currency],
+  );
+
   const readyDrafts = pendingDrafts.filter((d) => checksById[d.id]?.ready);
   const blockedCount = pendingDrafts.length - readyDrafts.length;
 
@@ -669,7 +722,7 @@ export function VoiceEntrySheet({
     if (!check?.ready) return;
     setApproving(true);
     try {
-      await onApprove([toPayload(item, check)]);
+      await onApprove([toPayload(item, check, investments)]);
       setDrafts((prev) => prev.map((d) => (d.id === item.id ? { ...d, status: 'approved' } : d)));
       setApprovedCountThisSession((c) => c + 1);
       const nextPending = pendingDrafts.find((d) => d.id !== item.id);
@@ -688,7 +741,7 @@ export function VoiceEntrySheet({
       for (const item of readyDrafts) {
         const check = checksById[item.id];
         if (!check?.ready) continue;
-        payloads.push(toPayload(item, check));
+        payloads.push(toPayload(item, check, investments));
         approvedIds.add(item.id);
       }
       if (payloads.length === 0) return;
@@ -758,13 +811,25 @@ export function VoiceEntrySheet({
     ));
 
     const isInvestment = isInvestmentDraft(item.type);
+    const isAccount = item.type === 'account';
+    const existing = findInvestmentByName(investments, item.investmentName);
+    const change = (patch: Partial<VoiceDraftItem>) => updateDraft(item.id, patch);
     const hasUnits = draftHasUnits(item);
-    const isUpdate = isInvestmentUpdate(item.type);
+    const isUpdate = !isEntryDraft(item.type);
     const isUnitPrice = item.type === 'price' && hasUnits;
-    const amountLabel =
-      item.type === 'opening' ? (hasUnits ? 'Total cost' : 'Money put in') : item.type === 'price' ? 'Worth now' : 'Amount';
+    const amountLabel = isAccount
+      ? item.accountType === 'card'
+        ? 'Owed on it now'
+        : 'Balance now'
+      : item.type === 'opening'
+        ? hasUnits
+          ? 'Total cost'
+          : 'Money put in'
+        : item.type === 'price'
+          ? 'Worth now'
+          : 'Amount';
     // The names of the investment types are too long for half a phone's width.
-    const wide = isInvestment ? 'col-span-2 sm:col-span-1' : undefined;
+    const wide = isInvestment || isAccount ? 'col-span-2 sm:col-span-1' : undefined;
     const numberField = (
       label: string,
       key: 'amountInput' | 'unitsInput' | 'priceInput',
@@ -848,7 +913,7 @@ export function VoiceEntrySheet({
                 </>
               )}
             </Field>
-            {!findInvestmentByName(investments, item.investmentName) && (
+            {!existing && (
               <Field label="Kind of investment" className="col-span-2 sm:col-span-1">
                 {(control) => (
                   <select
@@ -867,7 +932,16 @@ export function VoiceEntrySheet({
                 )}
               </Field>
             )}
+            {asksForBank(item, existing) && (
+              <VoiceBankField item={item} institutions={institutions} onChange={change} />
+            )}
+            {asksForTerms(item, existing) && (
+              <VoiceTermsFields item={item} errors={errors} onChange={change} />
+            )}
           </>
+        )}
+        {isAccount && (
+          <VoiceAccountFields item={item} errors={errors} institutions={institutions} onChange={change} />
         )}
         {!isUpdate && (
           <>
@@ -934,7 +1008,7 @@ export function VoiceEntrySheet({
               </>
             )}
           </Field>
-        ) : isInvestment ? null : (
+        ) : isInvestment || isAccount ? null : (
           <Field label="Category" error={errors.category} className="col-span-2 sm:col-span-1">
             {(control) => (
               <select
@@ -971,7 +1045,7 @@ export function VoiceEntrySheet({
           </Field>
         )}
         {/* An opening balance is from before every entry, whatever day it is. */}
-        {item.type !== 'opening' && (
+        {item.type !== 'opening' && !isAccount && (
           <Field label="Date" error={errors.date} className="col-span-2 sm:col-span-1">
             {(control) => (
               <input
@@ -991,19 +1065,35 @@ export function VoiceEntrySheet({
     const check: DraftApprovalCheck | undefined = checksById[item.id];
     const ready = Boolean(check?.ready);
     const isUnitPrice = item.type === 'price' && draftHasUnits(item);
-    const isNewInvestment =
-      isInvestmentDraft(item.type) && !findInvestmentByName(investments, item.investmentName);
+    const existingInvestment = findInvestmentByName(investments, item.investmentName);
+    const isNewInvestment = isInvestmentDraft(item.type) && !existingInvestment;
+    const isAccount = item.type === 'account';
     const dupes = duplicatesById[item.id] ?? [];
-    const missingAmount = !isUnitPrice && item.amountInput.trim() === '';
+    const missingAmount = !isUnitPrice && !isAccount && item.amountInput.trim() === '';
     const isOpenForEditing = editingDraftIds.has(item.id) || !ready;
     const categoryName = categories.find((c) => c.id === item.categoryId)?.name ?? '';
     const accountName = accounts.find((a) => a.id === item.accountId)?.name ?? 'No account';
     const toAccountName = accounts.find((a) => a.id === item.toAccountId)?.name ?? '';
     // Its own spelling once it's recognized as one that is already there.
-    const investmentName =
-      findInvestmentByName(investments, item.investmentName)?.name ?? item.investmentName.trim();
+    const investmentName = existingInvestment?.name ?? item.investmentName.trim();
+    const bankName =
+      (isAccount
+        ? accountSupportsInstitution(item.accountType)
+        : isInvestmentDraft(item.type) && asksForBank(item, existingInvestment)) && item.institutionName.trim();
+    const isNewBank = Boolean(bankName) && !findInstitutionByName(institutions, bankName || '');
+    const { interestRateBps, interestTaxBps, maturityDate } = check?.terms ?? {};
+    // Its bank, interest and last day, to check without opening the form.
+    const extra = [
+      bankName && `${bankName}${isNewBank ? ' (new)' : ''}`,
+      interestRateBps !== undefined &&
+        `${formatRateBps(interestRateBps)}${interestTaxBps ? `, less ${formatRateBps(interestTaxBps)} tax` : ''}`,
+      maturityDate && `matures ${formatDateWithYear(maturityDate).replaceAll(' ', '\u00a0')}`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
     const name =
       (isInvestmentUpdate(item.type) && investmentName) ||
+      (isAccount && item.accountName.trim()) ||
       item.note ||
       item.sourcePhrase ||
       VOICE_TYPE_LABELS[item.type];
@@ -1014,6 +1104,7 @@ export function VoiceEntrySheet({
         ? item.question || 'No amount was mentioned. Enter it before approving.'
         : '',
       check?.notice ?? '',
+      lowBalanceById[item.id] ?? '',
       dupes.length > 0
         ? `Possible duplicate: ${dupes
             .map(
@@ -1036,10 +1127,16 @@ export function VoiceEntrySheet({
         }`}
       >
         <div className="flex items-start gap-3">
-          <EntryIcon
-            type={isInvestmentUpdate(item.type) ? 'buy' : item.type}
-            categoryName={categoryName}
-          />
+          {isAccount ? (
+            <span className="size-10 rounded-xl shrink-0 inline-flex items-center justify-center bg-transfer-soft text-transfer">
+              <AccountIcon type={item.accountType} className="w-[18px] h-[18px]" />
+            </span>
+          ) : (
+            <EntryIcon
+              type={isEntryDraft(item.type) ? item.type : 'buy'}
+              categoryName={categoryName}
+            />
+          )}
           <div className="min-w-0 flex-1">
             <div className="flex items-start justify-between gap-3">
               <h3 className="min-w-0 text-[15px] font-semibold text-ink leading-snug break-words">
@@ -1050,6 +1147,8 @@ export function VoiceEntrySheet({
                 className={`tabular-amount text-[15px] font-semibold leading-snug whitespace-nowrap ${
                   amountMinor === undefined && !check?.priceE4
                     ? 'text-warning'
+                    : lowBalanceById[item.id]
+                      ? 'text-expense'
                     : item.type === 'income'
                       ? 'text-income'
                       : item.type === 'expense'
@@ -1063,7 +1162,7 @@ export function VoiceEntrySheet({
                     ? isUnitPrice
                       ? 'No price'
                       : 'No amount'
-                    : item.type === 'transfer' || isInvestmentUpdate(item.type)
+                    : item.type === 'transfer' || !isEntryDraft(item.type)
                       ? formatMinor(amountMinor, currency, { hideCurrency: true })
                       : formatMinor(accountDirection(item.type) * amountMinor, currency, {
                           showSign: accountDirection(item.type) > 0,
@@ -1082,14 +1181,15 @@ export function VoiceEntrySheet({
                       )
                     : isTradeType(item.type)
                       ? describeTrade(item.type, check?.unitsE4)
-                      : isInvestmentUpdate(item.type)
+                      : !isEntryDraft(item.type)
                         ? VOICE_TYPE_LABELS[item.type]
                         : categoryName,
+                isAccount ? ACCOUNT_TYPE_LABELS[item.accountType] : '',
                 item.type === 'opening' && check?.unitsE4 ? formatUnits(check.unitsE4) : '',
                 isInvestmentDraft(item.type) || item.type === 'income' ? investmentName : '',
                 isNewInvestment && investmentName ? 'New investment' : '',
-                item.type === 'transfer' || isInvestmentUpdate(item.type) ? '' : accountName,
-                item.type === 'opening'
+                item.type === 'transfer' || !isEntryDraft(item.type) ? '' : accountName,
+                item.type === 'opening' || isAccount
                   ? ''
                   : item.date
                     ? formatShortDate(item.date).replaceAll(' ', '\u00a0')
@@ -1098,6 +1198,7 @@ export function VoiceEntrySheet({
                 .filter((part) => part && part !== name)
                 .join(' · ')}
             </p>
+            {extra && <p className="text-[13px] text-ink-muted leading-snug mt-0.5 break-words">{extra}</p>}
             {item.uncertainFields.length > 0 && (
               <p className="text-[13px] font-medium text-warning leading-snug mt-0.5">
                 {item.uncertainFields.map((field) => UNCERTAIN_FIELD_LABELS[field]).join(' · ')}
@@ -1389,6 +1490,8 @@ export function VoiceEntrySheet({
               { lang: 'si', text: EXAMPLE_TEXT_SI },
               { lang: 'en', text: INVEST_EXAMPLE_EN },
               { lang: 'si', text: INVEST_EXAMPLE_SI },
+              { lang: 'en', text: DEPOSIT_EXAMPLE_EN },
+              { lang: 'si', text: DEPOSIT_EXAMPLE_SI },
             ] as const
           ).map((example) =>
             captureTab === 'type' ? (
@@ -1540,6 +1643,10 @@ export function VoiceEntrySheet({
       onClose={() => {
         if (isRecording) stopRecording();
         else onClose();
+      }}
+      // Everything is saved, so the next visit starts with a new note.
+      onExited={() => {
+        if (approvedCountThisSession > 0 && pendingDrafts.length === 0) startFreshNote();
       }}
       variant="side"
       widthClass="md:max-w-[640px]"

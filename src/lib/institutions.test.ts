@@ -85,7 +85,7 @@ describe('one list of institutions', () => {
 
 describe('saving and backups', () => {
   const ledger = (patch: Partial<LedgerData>): LedgerData => ({
-    institutions: [], accounts: [], categories: [], transactions: [], budgets: [], recurring: [], goals: [], people: [], investments: [], ...patch,
+    institutions: [], accounts: [], categories: [], transactions: [], budgets: [], recurring: [], goals: [], people: [], investments: [], investmentValues: [], ...patch,
   });
 
   it('clears what the database would refuse', () => {
@@ -125,7 +125,7 @@ describe('saving and backups', () => {
     assert.deepEqual(JSON.parse(JSON.stringify(back)), full);
   });
 
-  it('round-trips backups, and opens ones from the two older versions', () => {
+  it('round-trips backups, and opens ones from older versions', () => {
     const seed = {
       ...createSeedData(TODAY),
       settings: { id: 'app' as const, currency: 'LKR' as const, theme: 'light' as const, seeded: true },
@@ -139,9 +139,18 @@ describe('saving and backups', () => {
 
     const same = open(() => {});
     assert.ok(same.ok);
-    assert.equal(same.backup.version, 6);
+    assert.equal(same.backup.version, 7);
     assert.deepEqual(same.backup.data.institutions, seed.institutions);
     assert.deepEqual(same.backup.data.investments, seed.investments);
+
+    assert.deepEqual(same.backup.data.investmentValues, seed.investmentValues);
+
+    const v6 = open((raw) => {
+      raw.version = 6;
+      delete raw.data.investmentValues;
+    });
+    assert.ok(v6.ok);
+    assert.deepEqual(v6.backup.data.investmentValues, []);
 
     const v5 = open((raw) => {
       raw.version = 5;

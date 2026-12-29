@@ -275,7 +275,7 @@ describe('saving investments', () => {
   });
 
   it('names entries whose investment is gone, but keeps the dividend', () => {
-    const { data, skipped } = prepareForUpload({ institutions: [], accounts: ACCOUNTS, categories: CATEGORIES, transactions: [entry('buy', 5, 1), { ...entry('income', 5, 1), categoryId: 'c-div' }], budgets: [], recurring: [], goals: [], people: [], investments: [] });
+    const { data, skipped } = prepareForUpload({ institutions: [], accounts: ACCOUNTS, categories: CATEGORIES, transactions: [entry('buy', 5, 1), { ...entry('income', 5, 1), categoryId: 'c-div' }], budgets: [], recurring: [], goals: [], people: [], investments: [], investmentValues: [] });
     assert.equal(skipped.length, 1);
     assert.match(skipped[0], /investment no longer exists/);
     assert.deepEqual(data.transactions.map((t) => [t.type, t.investmentId]), [['income', undefined]]);
@@ -393,7 +393,7 @@ describe('investments by voice', () => {
     assert.deepEqual(drafts[0].uncertainFields, []);
     assert.deepEqual([check(drafts, 0).ready, check(drafts, 0).notice], [true, undefined]);
     assert.deepEqual([check(drafts, 1).ready, check(drafts, 1).priceE4], [true, 260000], 'a price for something added in the same note');
-    assert.match(check(drafts, 2).notice ?? '', /1,000 units that cost LKR 20,000\.00/);
+    assert.match(check(drafts, 2).notice ?? '', /1,000 units that cost LKR.20,000\.00/);
   });
 
   it('refuses a price or a sale for something that isn’t there', () => {
@@ -436,9 +436,9 @@ describe('investments by voice', () => {
 
   it('keeps the three figures together while a draft is edited', () => {
     const [d] = hear({ type: 'buy', investmentName: 'Growth Fund', units: 100, unitPrice: 25 });
-    const more = applyInvestmentEdit({ ...d, amountInput: '3000' }, { amountInput: '3000' }, 'LKR', investments);
+    const more = applyInvestmentEdit(d, { amountInput: '3000' }, 'LKR', investments);
     assert.deepEqual([more.unitsInput, more.priceInput], ['100', '30']);
-    const renamed = applyInvestmentEdit({ ...d, investmentName: 'Deposit' }, { investmentName: 'Deposit' }, 'LKR', investments);
+    const renamed = applyInvestmentEdit(d, { investmentName: 'Deposit' }, 'LKR', investments);
     assert.equal(renamed.investmentKind, 'fixed_deposit');
   });
 });

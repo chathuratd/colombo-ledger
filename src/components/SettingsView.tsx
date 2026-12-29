@@ -27,6 +27,7 @@ import {
   type CurrencyCode,
   type Institution,
   type Investment,
+  type InvestmentValue,
   type Person,
   type RecurringRule,
   type SavingsGoal,
@@ -415,6 +416,7 @@ export function SettingsView({
   goals,
   people,
   investments,
+  investmentValues,
   transactionCountByCategory,
   onCurrencyChange,
   onThemeChange,
@@ -442,6 +444,7 @@ export function SettingsView({
   goals: SavingsGoal[];
   people: Person[];
   investments: Investment[];
+  investmentValues: InvestmentValue[];
   transactionCountByCategory: Record<string, number>;
   onCurrencyChange: (code: CurrencyCode) => void;
   onThemeChange: (mode: ThemeMode) => void;
@@ -525,6 +528,7 @@ export function SettingsView({
         goals,
         people,
         investments,
+        investmentValues,
         settings: { id: 'app', currency, theme, seeded: true },
       }),
       'application/json',

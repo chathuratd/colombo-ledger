@@ -1,6 +1,14 @@
 import { ArrowDown, ArrowUp, ChevronRight } from 'lucide-react';
-import { useState } from 'react';
-import type { Account, Category, CategoryKind, CurrencyCode, Transaction } from '../types';
+import { useMemo, useState } from 'react';
+import type {
+  Account,
+  Category,
+  CategoryKind,
+  CurrencyCode,
+  Investment,
+  InvestmentValue,
+  Transaction,
+} from '../types';
 import {
   formatMonthLabel,
   formatMonthName,
@@ -17,8 +25,10 @@ import {
   computePeriodAverages,
   computeTradeFlow,
 } from '../lib/reports';
+import { computeWorthSeries } from '../lib/worth';
 import { EmptyState } from './FeedbackStates';
 import { TrendChart } from './TrendChart';
+import { WorthSection } from './WorthSection';
 import { card, MonthSwitcher, PageHeading, pageClass, ProgressBar, Segmented } from './ui';
 
 type RangeMonths = 3 | 6 | 12;
@@ -47,6 +57,8 @@ export function ReportsView({
   accounts,
   categories,
   transactions,
+  investments,
+  investmentValues,
   currency,
   selectedMonth,
   onMonthChange,
@@ -55,6 +67,9 @@ export function ReportsView({
   accounts: Account[];
   categories: Category[];
   transactions: Transaction[];
+  investments: Investment[];
+  /** Their prices and values over time. */
+  investmentValues: InvestmentValue[];
   currency: CurrencyCode;
   selectedMonth: string;
   onMonthChange: (month: string) => void;
@@ -70,10 +85,22 @@ export function ReportsView({
   const currentMonth = toMonthKey();
   const isInWindow =
     selectedMonth <= currentMonth && selectedMonth > shiftMonthKey(currentMonth, -range);
-  const series = computeMonthlySeries(
-    transactions,
-    isInWindow ? currentMonth : selectedMonth,
-    range,
+  const endMonthKey = isInWindow ? currentMonth : selectedMonth;
+  const series = computeMonthlySeries(transactions, endMonthKey, range);
+  const todayIso = toLocalIsoDate();
+  const worth = useMemo(
+    () =>
+      computeWorthSeries({
+        accounts,
+        investments,
+        values: investmentValues,
+        transactions,
+        currency,
+        endMonthKey,
+        monthCount: range,
+        todayIso,
+      }),
+    [accounts, investments, investmentValues, transactions, currency, endMonthKey, range, todayIso],
   );
   const averages = computePeriodAverages(series);
   const breakdown = computeCategoryBreakdown(transactions, categories, selectedMonth, breakdownKind);
@@ -81,7 +108,7 @@ export function ReportsView({
     transactions,
     selectedMonth,
     breakdownKind,
-    toLocalIsoDate(),
+    todayIso,
   );
   const comparedTo =
     comparison.throughDay === null
@@ -114,7 +141,7 @@ export function ReportsView({
     <div className={`${pageClass} max-w-[860px]`}>
       <PageHeading
         title="Reports"
-        description="Spending by category, monthly cash flow, and account movement."
+        description="Money in and out, what you’re worth, and where it went."
       />
 
       <section aria-labelledby="trend-heading" className={`${card} p-4 sm:p-5 space-y-4`}>
@@ -243,6 +270,16 @@ export function ReportsView({
           ))}
         </dl>
       </section>
+
+      {worth.length > 0 && (
+        <WorthSection
+          series={worth}
+          hasInvestments={investments.length > 0}
+          currency={currency}
+          selectedMonth={selectedMonth}
+          onSelect={onMonthChange}
+        />
+      )}
 
       <section aria-label="Month details" className={`${card} overflow-hidden`}>
         <div className="p-4 sm:p-5 pb-3 space-y-2">

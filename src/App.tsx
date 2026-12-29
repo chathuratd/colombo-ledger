@@ -13,6 +13,7 @@ import type {
   CurrencyCode,
   Institution,
   Investment,
+  InvestmentValue,
   InvestmentKind,
   Person,
   RecurringFrequency,
@@ -40,13 +41,16 @@ import {
   loadLedger,
   mergeCategoryRecords,
   putAccount,
+  putAccountsBulk,
   putBudgetsBulk,
   putCategoriesBulk,
   putCategory,
   putGoal,
   putInstitution,
+  putInstitutionsBulk,
   saveDepositStep,
   putInvestmentsBulk,
+  putInvestmentValuesBulk,
   putPeopleBulk,
   putPerson,
   putRecurring,
@@ -77,14 +81,21 @@ import {
   applyInvestmentUpdates,
   computePortfolio,
   findInvestmentByName,
+  withInvestmentDetails,
   withNamedInvestments,
   type Holding,
   type InvestmentUpdate,
 } from './lib/investments';
 import { computeAccountBalances, countTransactionsForAccount } from './lib/ledger';
+import type { BalanceFor } from './lib/lowBalance';
 import { formatMinor, minorToInputString } from './lib/money';
 import { computeOwedSummary } from './lib/owed';
-import { nextDueDateAfter, planBudgetChange, type BudgetChange } from './lib/planning';
+import {
+  nextDueDateAfter,
+  planBudgetChange,
+  withFollowedAmounts,
+  type BudgetChange,
+} from './lib/planning';
 import { fillTrade, scaledToInputString } from './lib/units';
 import { useAppLocation } from './lib/useAppLocation';
 import {
@@ -94,6 +105,7 @@ import {
   type FullLedgerBackup,
 } from './lib/portability';
 import { findPersonByName, isInvestmentUpdate } from './lib/voice';
+import { withLatestValues } from './lib/worth';
 import { AccountDrawer } from './components/AccountDrawer';
 import { AccountsView } from './components/AccountsView';
 import { AppShell } from './components/AppShell';
@@ -109,7 +121,14 @@ import type { InvestmentHandlers } from './components/InvestmentRow';
 import { InstitutionsView, type AccountHandlers, type Linkable } from './components/InstitutionsView';
 import { InvestmentsView } from './components/InvestmentsView';
 import { OverviewView } from './components/OverviewView';
-import { RecordBillSheet, type BillRecord, type PersonPayload } from './components/PlanSheets';
+import { InvestmentDetailsSheet } from './components/InvestmentDetailsSheet';
+import { PersonDetailsSheet } from './components/PersonDetailsSheet';
+import {
+  PersonSheet,
+  RecordBillSheet,
+  type BillRecord,
+  type PersonPayload,
+} from './components/PlanSheets';
 import { PlanView } from './components/PlanView';
 import { ReportsView } from './components/ReportsView';
 import { CREATE_CATEGORY, SettingsView } from './components/SettingsView';
@@ -194,9 +213,10 @@ export default function App({
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [recurring, setRecurring] = useState<RecurringRule[]>([]);
-  const [goals, setGoals] = useState<SavingsGoal[]>([]);
+  const [storedGoals, setGoals] = useState<SavingsGoal[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
   const [investments, setInvestments] = useState<Investment[]>([]);
+  const [investmentValues, setInvestmentValues] = useState<InvestmentValue[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
   const { location, navigate, goBack } = useAppLocation();
@@ -242,6 +262,9 @@ export default function App({
       | { kind: 'balance'; account: Account }
       | { kind: 'investment'; investment?: Investment; institutionId?: string }
       | { kind: 'prices'; holdings: Holding[] }
+      | { kind: 'person'; person: Person }
+      | { kind: 'person-form'; person?: Person }
+      | { kind: 'investment-details'; holding: Holding }
       | { kind: 'deposit'; holding: Holding }
       | { kind: 'deposit-interest'; holding: Holding }
       | { kind: 'deposit-end'; holding: Holding };
@@ -273,6 +296,7 @@ export default function App({
     setGoals(snapshot.goals);
     setPeople(snapshot.people);
     setInvestments(snapshot.investments);
+    setInvestmentValues(snapshot.investmentValues);
     setSettings(snapshot.settings);
     setStatus('ready');
     loadedAtRef.current = Date.now();
@@ -313,6 +337,11 @@ export default function App({
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [status, applySnapshot]);
+
+  // The database writes down each new price as an investment is saved. Do the same here.
+  useEffect(() => {
+    setInvestmentValues((prev) => withLatestValues(prev, investments));
+  }, [investments]);
 
   // Keep <html class="dark"> in sync with settings.theme.
   useEffect(() => {
@@ -409,6 +438,11 @@ export default function App({
     () => computePortfolio(investments, transactions, settings.currency, todayIso),
     [investments, transactions, settings.currency, todayIso],
   );
+  /** Goals that follow an account or investment show what is in it now. */
+  const goals = useMemo(
+    () => withFollowedAmounts(storedGoals, balances, portfolio.byId),
+    [storedGoals, balances, portfolio],
+  );
   /** What is held at each bank or company. */
   const banks = useMemo(
     () => groupByInstitution(institutions, accounts, portfolio.open, balances),
@@ -441,6 +475,22 @@ export default function App({
       );
     },
     [investments, transactions, settings.currency],
+  );
+
+  /** What an account has for an entry on a day. One in the past still comes out of today's balance. */
+  const balanceFor = useCallback<BalanceFor>(
+    (accountId, dateIso, exceptId) => {
+      const account = accounts.find((a) => a.id === accountId);
+      return (
+        account &&
+        computeAccountBalances(
+          [account],
+          transactions.filter((t) => t.id !== exceptId),
+          dateIso > todayIso ? dateIso : todayIso,
+        )[accountId]
+      );
+    },
+    [accounts, transactions, todayIso],
   );
 
   const transactionCountByCategory = useMemo(() => {
@@ -1072,6 +1122,13 @@ export default function App({
 
   const handleDeleteInvestment = useCallback(
     async (investment: Investment) => {
+      const goal = goals.find((g) => g.investmentId === investment.id);
+      if (goal) {
+        setActionError(
+          `The goal “${goal.name}” is kept in this investment. Change or delete it under Plan first.`,
+        );
+        return;
+      }
       setActionError('');
       try {
         await deleteInvestmentRecord(investment.id);
@@ -1081,12 +1138,13 @@ export default function App({
           label: `Deleted “${investment.name}”`,
           kind: 'delete-investment',
           previousInvestments: [investment],
+          previousInvestmentValues: investmentValues.filter((v) => v.investmentId === investment.id),
         });
       } catch (err) {
         setActionError(err instanceof Error ? err.message : 'Failed to delete investment.');
       }
     },
-    [showUndo],
+    [goals, investmentValues, showUndo],
   );
 
   const viewInvestment = useCallback(
@@ -1097,6 +1155,22 @@ export default function App({
     [navigate],
   );
 
+  /** The banks and companies with the named ones added when they aren't there yet. */
+  const ensureInstitutions = useCallback(
+    async (names: string[]): Promise<Institution[]> => {
+      const now = new Date().toISOString();
+      const added: Institution[] = [];
+      for (const name of names) {
+        if (findInstitutionByName([...institutions, ...added], name)) continue;
+        added.push({ id: createId('ins'), name: name.trim(), createdAt: now, updatedAt: now });
+      }
+      await putInstitutionsBulk(added);
+      if (added.length > 0) setInstitutions((prev) => sortInstitutions([...prev, ...added]));
+      return [...institutions, ...added];
+    },
+    [institutions],
+  );
+
   const handleApproveVoiceItems = useCallback(
     async (items: ApprovedVoiceItem[]) => {
       if (items.length === 0) return;
@@ -1104,17 +1178,50 @@ export default function App({
       const now = new Date().toISOString();
       try {
         const known = await ensurePeople(items.flatMap((item) => item.personName ?? []));
-        const named = withNamedInvestments(
-          investments,
-          items.flatMap(({ investmentName: name, investmentKind: kind }) =>
-            name && kind ? [{ name, kind }] : [],
+        const banks = await ensureInstitutions(items.flatMap((item) => item.institutionName ?? []));
+        const bankId = (name?: string) => (name ? findInstitutionByName(banks, name)?.id : undefined);
+
+        const newAccounts: Account[] = [];
+        for (const { accountName, accountType, amountMinor, institutionName } of items) {
+          if (!accountName || !accountType) continue;
+          newAccounts.push({
+            id: createId('acc'),
+            name: accountName,
+            type: accountType,
+            color: nextAccountColor([...accounts, ...newAccounts]),
+            // What is owed on a card is a balance below zero.
+            openingBalanceMinor: accountType === 'card' ? -amountMinor || 0 : amountMinor,
+            institutionId: bankId(institutionName),
+            archived: false,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        await putAccountsBulk(newAccounts);
+        if (newAccounts.length > 0) {
+          setAccounts((prev) => sortAccountsStable([...prev, ...newAccounts]));
+        }
+
+        const named = withInvestmentDetails(
+          withNamedInvestments(
+            investments,
+            items.flatMap(({ investmentName: name, investmentKind: kind }) =>
+              name && kind ? [{ name, kind }] : [],
+            ),
+            () => createId('inv'),
+            now,
           ),
-          () => createId('inv'),
+          items.flatMap(({ investmentName, institutionName, terms }) =>
+            investmentName
+              ? [{ investmentName, details: { institutionId: bankId(institutionName), ...terms } }]
+              : [],
+          ),
           now,
         );
         const updates: InvestmentUpdate[] = [];
         const created: Transaction[] = [];
         for (const { type, personName, investmentName = '', unitsE4, priceE4, ...item } of items) {
+          if (type === 'account') continue;
           if (isInvestmentUpdate(type)) {
             updates.push({
               type,
@@ -1157,8 +1264,10 @@ export default function App({
         await putTransactionsBulk(created);
         setTransactions((prev) => [...created, ...prev]);
         if (created.length > 0) setSelectedMonth(created[0].date.slice(0, 7));
-        if (created.length === 0 && named.length === investments.length) {
-          const changed = nextInvestments.filter((i) => !investments.includes(i));
+        const changed = nextInvestments.filter((i) => !investments.includes(i));
+        if (newAccounts.length === 1 && items.length === 1) {
+          showNotice(`Added “${newAccounts[0].name}”`);
+        } else if (created.length === 0 && changed.length > 0 && named.length === investments.length) {
           showUndo({
             id: createId('undo'),
             label: changed.length === 1 ? `Updated “${changed[0].name}”` : 'Investments updated',
@@ -1178,7 +1287,16 @@ export default function App({
         throw err;
       }
     },
-    [ensurePeople, investments, transactions, settings.currency, showUndo],
+    [
+      accounts,
+      ensurePeople,
+      ensureInstitutions,
+      investments,
+      transactions,
+      settings.currency,
+      showUndo,
+      showNotice,
+    ],
   );
 
   const handleDeleteTransaction = useCallback(
@@ -1240,7 +1358,10 @@ export default function App({
         entry.previousInvestments
       ) {
         const restored = entry.previousInvestments;
+        const values = entry.previousInvestmentValues ?? [];
         await putInvestmentsBulk(restored);
+        await putInvestmentValuesBulk(values);
+        setInvestmentValues((prev) => [...prev, ...values]);
         setInvestments((prev) => [
           ...prev.filter((i) => !restored.some((old) => old.id === i.id)),
           ...restored,
@@ -1781,6 +1902,8 @@ export default function App({
       savedMinor: number;
       targetDate?: string;
       accountId?: string;
+      investmentId?: string;
+      followsBalance: boolean;
       note?: string;
     }): Promise<boolean> => {
       setActionError('');
@@ -1793,6 +1916,8 @@ export default function App({
         savedMinor: payload.savedMinor,
         targetDate: payload.targetDate,
         accountId: payload.accountId,
+        investmentId: payload.investmentId,
+        followsBalance: payload.followsBalance,
         note: payload.note,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
@@ -1984,6 +2109,7 @@ export default function App({
       setGoals([]);
       setPeople([]);
       setInvestments([]);
+      setInvestmentValues([]);
       setFilters(DEFAULT_FILTERS);
       dismissUndo();
       return true;
@@ -2063,13 +2189,30 @@ export default function App({
       }),
     onUpdatePrices: (holdings) => openMoneySheet({ kind: 'prices', holdings }),
     onEndDeposit: (holding) => openMoneySheet({ kind: 'deposit-end', holding }),
-    onOpenInvestment: (holding) => {
-      const { investment } = holding;
-      if (investment.kind === 'fixed_deposit') openMoneySheet({ kind: 'deposit', holding });
-      else if (holding.entryCount > 0) viewInvestment(investment.id);
-      else openMoneySheet({ kind: 'investment', investment });
-    },
+    onOpenInvestment: (holding) =>
+      openMoneySheet({
+        kind: holding.investment.kind === 'fixed_deposit' ? 'deposit' : 'investment-details',
+        holding,
+      }),
   };
+  const openedInvestmentId =
+    moneySheet && 'holding' in moneySheet.target ? moneySheet.target.holding.investment.id : '';
+  const openedPersonId = moneySheet?.target.kind === 'person' ? moneySheet.target.person.id : '';
+  const openedPerson = [...owed.open, ...owed.settled].find((row) => row.person.id === openedPersonId);
+  const openPerson = (person: Person) => openMoneySheet({ kind: 'person', person });
+  const settleWith = (person: Person, balanceMinor: number) =>
+    openNewTransaction(balanceMinor > 0 ? 'got' : 'gave', {
+      personId: person.id,
+      amountInput: minorToInputString(Math.abs(balanceMinor), settings.currency),
+    });
+  /** For the sheets with everything about one investment or person. */
+  const entriesOf = (belongs: (tx: Transaction) => boolean) => ({
+    entries: transactions
+      .filter(belongs)
+      .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)),
+    accountNames: Object.fromEntries(accounts.map((a) => [a.id, a.name])),
+    onOpenEntry: openEditTransaction,
+  });
 
   if (status === 'welcome') {
     return <WelcomeView email={email} onReady={applySnapshot} onSignOut={onSignOut} />;
@@ -2137,10 +2280,9 @@ export default function App({
           onDeleteTransaction={(tx) => void handleDeleteTransaction(tx)}
           onViewAllTransactions={() => navigate({ route: 'transactions' })}
           onFilterByAccount={viewAccount}
-          onFilterByPerson={viewPerson}
-          onFilterByInvestment={viewInvestment}
+          onOpenPerson={openPerson}
           onOpenInvestments={() => navigate({ route: 'investments' })}
-          onOpenDeposit={investmentHandlers.onOpenInvestment}
+          onOpenInvestment={investmentHandlers.onOpenInvestment}
           onOpenBanks={(institutionId) => navigate({ route: 'institutions', institutionId })}
           onManageAccounts={() => navigate({ route: 'accounts' })}
           onOpenPlan={(nextTab) => navigate({ route: 'plan', planTab: nextTab })}
@@ -2219,12 +2361,13 @@ export default function App({
           tab={planTab}
           onTabChange={(nextTab) => navigate({ route: 'plan', planTab: nextTab })}
           accounts={accounts}
+          balances={balances}
+          holdings={portfolio.open}
           categories={categories}
           transactions={transactions}
           budgets={budgets}
           recurring={recurring}
           goals={goals}
-          people={people}
           owed={owed}
           currency={settings.currency}
           selectedMonth={selectedMonth}
@@ -2241,16 +2384,12 @@ export default function App({
           onSaveGoal={handleSaveGoal}
           onAdjustGoalSaved={handleAdjustGoalSaved}
           onDeleteGoal={handleDeleteGoal}
-          onSavePerson={handleSavePerson}
+          onAddPerson={() => openMoneySheet({ kind: 'person-form' })}
+          onEditPerson={(person) => openMoneySheet({ kind: 'person-form', person })}
           onDeletePerson={(person) => void handleDeletePerson(person)}
           onAddOwedEntry={() => openNewTransaction('gave')}
-          onSettle={(person, balanceMinor) =>
-            openNewTransaction(balanceMinor > 0 ? 'got' : 'gave', {
-              personId: person.id,
-              amountInput: minorToInputString(Math.abs(balanceMinor), settings.currency),
-            })
-          }
-          onViewPerson={viewPerson}
+          onSettle={settleWith}
+          onOpenPerson={openPerson}
           onFilterByCategory={(categoryId, month) => {
             setFilters({ ...DEFAULT_FILTERS, categoryId, month });
             navigate({ route: 'transactions' });
@@ -2261,6 +2400,8 @@ export default function App({
           accounts={accounts}
           categories={categories}
           transactions={transactions}
+          investments={investments}
+          investmentValues={investmentValues}
           currency={settings.currency}
           selectedMonth={selectedMonth}
           onMonthChange={setSelectedMonth}
@@ -2284,6 +2425,7 @@ export default function App({
           goals={goals}
           people={people}
           investments={investments}
+          investmentValues={investmentValues}
           transactionCountByCategory={transactionCountByCategory}
           onCurrencyChange={(code: CurrencyCode) =>
             void updateSettings({ currency: code }, `Display currency set to ${code}`)
@@ -2314,6 +2456,7 @@ export default function App({
         personBalances={personBalances}
         investments={investmentsByUse}
         holdingFor={holdingFor}
+        balanceFor={balanceFor}
         recentCategoryIdsByType={recentCategoryIdsByType}
         currency={settings.currency}
         errorMessage={actionError}
@@ -2370,6 +2513,7 @@ export default function App({
           errorMessage={actionError}
           rule={moneySheet.target.rule}
           accounts={accounts}
+          balanceFor={balanceFor}
           onRecord={handleRecordRecurring}
         />
       )}
@@ -2415,6 +2559,46 @@ export default function App({
           onSave={handleUpdatePrices}
         />
       )}
+      {moneySheet?.target.kind === 'person' && openedPerson && (
+        <PersonDetailsSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          row={openedPerson}
+          {...entriesOf((tx) => tx.personId === openedPerson.person.id)}
+          canSettle={canTrade}
+          onSettle={settleWith}
+          onEdit={(person) => openMoneySheet({ kind: 'person-form', person })}
+          onViewEntries={viewPerson}
+        />
+      )}
+      {moneySheet?.target.kind === 'person-form' && (
+        <PersonSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          errorMessage={actionError}
+          person={moneySheet.target.person}
+          people={people}
+          onSave={handleSavePerson}
+        />
+      )}
+      {moneySheet?.target.kind === 'investment-details' && (
+        <InvestmentDetailsSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          holding={moneySheet.target.holding}
+          bankName={nameOf(institutions, moneySheet.target.holding.investment.institutionId)}
+          {...entriesOf((tx) => tx.investmentId === openedInvestmentId)}
+          canTrade={canTrade}
+          handlers={investmentHandlers}
+          onViewEntries={viewInvestment}
+        />
+      )}
       {moneySheet?.target.kind === 'deposit' && (
         <DepositSheet
           key={moneySheet.id}
@@ -2424,6 +2608,7 @@ export default function App({
           holding={moneySheet.target.holding}
           bankName={nameOf(institutions, moneySheet.target.holding.investment.institutionId)}
           payoutAccountName={nameOf(accounts, moneySheet.target.holding.investment.maturityAccountId)}
+          {...entriesOf((tx) => tx.investmentId === openedInvestmentId)}
           canConfirm={canTrade}
           onConfirmInterest={confirmDepositInterest}
           onEnd={investmentHandlers.onEndDeposit}
@@ -2463,7 +2648,9 @@ export default function App({
         categories={categories}
         people={peopleByBalance}
         investments={investmentsByUse}
+        institutions={institutions}
         holdings={portfolio.byId}
+        balanceFor={balanceFor}
         transactions={transactions}
         currency={settings.currency}
         onClose={() => setVoiceOpen(false)}

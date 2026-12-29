@@ -32,6 +32,19 @@ export function formatMonthName(monthKey: string): string {
   return monthKey.slice(0, 4) === toMonthKey().slice(0, 4) ? month : `${month.slice(0, 3)} ${year}`;
 }
 
+/** "Dec" */
+export function formatShortMonth(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number);
+  if (!y || !m) return monthKey;
+  return new Intl.DateTimeFormat('en-US', { month: 'short' }).format(new Date(y, m - 1, 1));
+}
+
+/** The last day of a YYYY-MM month. */
+export function monthEndIso(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number);
+  return toLocalIsoDate(new Date(y, m, 0));
+}
+
 /** Shifts a YYYY-MM month key by deltaMonths. */
 export function shiftMonthKey(monthKey: string, deltaMonths: number): string {
   const [y, m] = monthKey.split('-').map(Number);

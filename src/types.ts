@@ -129,6 +129,18 @@ export interface Investment {
   updatedAt: string;
 }
 
+/** What an investment's price or value was on one day. */
+export interface InvestmentValue {
+  id: string;
+  investmentId: string;
+  /** ISO calendar date YYYY-MM-DD. */
+  date: string;
+  /** Only for kinds with units. */
+  unitPriceE4?: number;
+  /** Only for kinds without units: how far the value was above or below the money put in. */
+  gainMinor: number;
+}
+
 export interface Category {
   id: string;
   name: string;
@@ -250,8 +262,12 @@ export interface SavingsGoal {
   savedMinor: number;
   /** Optional ISO calendar date YYYY-MM-DD. */
   targetDate?: string;
-  /** Optional linked account reference. */
+  /** The account it is kept in, if any. */
   accountId?: string;
+  /** The investment it is kept in. Such a goal always follows it. */
+  investmentId?: string;
+  /** Counts everything in its account or investment. `savedMinor` is then what was there last. */
+  followsBalance?: boolean;
   note?: string;
   createdAt: string;
   updatedAt: string;
@@ -280,6 +296,7 @@ export interface UndoEntry {
   previousAccount?: Account;
   previousPerson?: Person;
   previousInvestments?: Investment[];
+  previousInvestmentValues?: InvestmentValue[];
   previousInstitution?: Institution;
   /** For 'deposit-step': the deposit as it was saved, and the entries that went with it. */
   savedInvestment?: Investment;

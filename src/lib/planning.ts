@@ -7,6 +7,7 @@ import type {
   Transaction,
 } from '../types';
 import { shiftMonthKey, toLocalIsoDate } from './dates';
+import type { Holding } from './investments';
 import { accountDirection } from './ledger';
 
 export type BudgetStatus = 'ok' | 'near' | 'over';
@@ -282,6 +283,39 @@ export function getDueRecurringRules(
 /** When a bill comes round after the date it is waiting on now. */
 export const nextDueDateAfter = (rule: RecurringRule): string =>
   advanceDueDate(rule.nextDueDate, rule.frequency, rule.dueDay);
+
+/** Goals that follow an account or investment, with what is in it now as their saved amount. */
+export function withFollowedAmounts(
+  goals: SavingsGoal[],
+  balances: Record<string, number>,
+  holdings: Record<string, Pick<Holding, 'valueMinor'>>,
+): SavingsGoal[] {
+  return goals.map((goal) => {
+    if (!goal.followsBalance) return goal;
+    const minor = goal.investmentId
+      ? holdings[goal.investmentId]?.valueMinor
+      : balances[goal.accountId ?? ''];
+    return { ...goal, savedMinor: Math.max(0, minor ?? 0) };
+  });
+}
+
+/** Why a goal can't be kept there, because the same money would count for two goals. */
+export function goalPlaceProblem(
+  goals: SavingsGoal[],
+  goal: Pick<SavingsGoal, 'accountId' | 'investmentId' | 'followsBalance'> & { id?: string },
+): string {
+  const clash = goals.find(
+    (other) =>
+      other.id !== goal.id &&
+      ((goal.accountId && other.accountId === goal.accountId) ||
+        (goal.investmentId && other.investmentId === goal.investmentId)) &&
+      (goal.followsBalance || other.followsBalance),
+  );
+  if (!clash) return '';
+  return clash.followsBalance
+    ? `“${clash.name}” already counts everything in it.`
+    : `“${clash.name}” is kept there too, so this goal can’t count everything in it.`;
+}
 
 export interface SafeToSpend {
   /** Last day of this month. */

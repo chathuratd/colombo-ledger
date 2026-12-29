@@ -1,6 +1,13 @@
-import { List, Pencil } from 'lucide-react';
-import { useRef, useState, type ReactNode } from 'react';
-import { CURRENCIES, FD_RENEWAL_MODE_LABELS, type Account, type CurrencyCode, type Investment } from '../types';
+import { Pencil } from 'lucide-react';
+import { useState } from 'react';
+import {
+  CURRENCIES,
+  FD_RENEWAL_MODE_LABELS,
+  type Account,
+  type CurrencyCode,
+  type Investment,
+  type Transaction,
+} from '../types';
 import { formatDateWithYear, isCalendarDate, shiftIsoDate, toLocalIsoDate } from '../lib/dates';
 import {
   bpsToInputString,
@@ -15,7 +22,9 @@ import {
   type Renewal,
 } from '../lib/fixedDeposits';
 import type { Holding } from '../lib/investments';
+import { describeEntry } from '../lib/investmentText';
 import { formatMinor, minorToInputString, parseMoneyToMinor } from '../lib/money';
+import { DetailRow, RecentEntries, useLeaveFor } from './DetailParts';
 import { InvestmentBadge } from './InvestmentParts';
 import { amountPlaceholder, SheetActions, type PlanSheetProps } from './PlanSheets';
 import { Sheet } from './Sheet';
@@ -32,15 +41,6 @@ import {
 /** ", less 10% tax", or nothing. */
 const taxText = (taxBps: number | undefined) => (taxBps ? `, less ${formatRateBps(taxBps)} tax` : '');
 
-function DetailRow({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="py-2.5 flex items-baseline justify-between gap-4">
-      <dt className="shrink-0 text-[15px] text-ink-secondary">{label}</dt>
-      <dd className="min-w-0 text-[15px] font-medium text-ink text-right break-words">{children}</dd>
-    </div>
-  );
-}
-
 /** Everything about one deposit, with its next step. */
 export function DepositSheet({
   open,
@@ -49,28 +49,30 @@ export function DepositSheet({
   holding,
   bankName,
   payoutAccountName,
+  entries,
+  accountNames,
   canConfirm,
   onConfirmInterest,
   onEnd,
   onEdit,
+  onOpenEntry,
   onViewEntries,
 }: Omit<PlanSheetProps, 'errorMessage'> & {
   holding: Holding;
   bankName?: string;
   payoutAccountName?: string;
+  /** Its entries, newest first. */
+  entries: Transaction[];
+  accountNames: Record<string, string>;
   /** False until there is an account the money can go to. */
   canConfirm: boolean;
   onConfirmInterest: (holding: Holding) => void;
   onEnd: (holding: Holding) => void;
   onEdit: (investment: Investment) => void;
+  onOpenEntry: (entry: Transaction) => void;
   onViewEntries: (investmentId: string) => void;
 }) {
-  const chosenRef = useRef<(() => void) | null>(null);
-  // Act after this has gone, so a form it opens can return focus to where the person was.
-  const leaveFor = (action: () => void) => {
-    chosenRef.current = action;
-    onClose();
-  };
+  const { leaveFor, onExited } = useLeaveFor(onClose);
   const { investment } = holding;
   const info = depositInfo(holding);
   const { next, interestSoFar } = info;
@@ -83,7 +85,7 @@ export function DepositSheet({
     <Sheet
       open={open}
       onClose={onClose}
-      onExited={() => chosenRef.current?.()}
+      onExited={onExited}
       title={investment.name}
       description={['Fixed deposit', bankName].filter(Boolean).join(' · ')}
       closeLabel="Close deposit details"
@@ -167,22 +169,21 @@ export function DepositSheet({
           </DetailRow>
         )}
         {payoutAccountName && <DetailRow label="Paid into">{payoutAccountName}</DetailRow>}
+        {investment.note && <DetailRow label="Note">{investment.note}</DetailRow>}
       </dl>
       {interestSoFar && interestSoFar.netMinor > 0 && (
         <p className="text-[13px] text-ink-muted leading-snug">
           Interest is an estimate, and isn’t in your totals until you record it.
         </p>
       )}
-      {holding.entryCount > 0 && (
-        <button
-          type="button"
-          onClick={() => leaveFor(() => onViewEntries(investment.id))}
-          className={`${btnSecondary} w-full`}
-        >
-          <List className="w-4 h-4" aria-hidden="true" />
-          See {holding.entryCount === 1 ? 'its entry' : `its ${holding.entryCount} entries`}
-        </button>
-      )}
+      <RecentEntries
+        entries={entries}
+        currency={currency}
+        accountNames={accountNames}
+        describe={(entry) => describeEntry(entry, currency)}
+        onOpen={(entry) => leaveFor(() => onOpenEntry(entry))}
+        onViewAll={() => leaveFor(() => onViewEntries(investment.id))}
+      />
     </Sheet>
   );
 }

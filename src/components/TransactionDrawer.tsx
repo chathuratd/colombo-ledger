@@ -26,12 +26,14 @@ import {
   validateTransactionDraft,
   type TransactionValidationResult,
 } from '../lib/ledger';
-import type { Holding } from '../lib/investments';
+import { averageCostE4, type Holding } from '../lib/investments';
 import { tradeLabels } from '../lib/investmentText';
+import { hasOwnMoney, lowBalanceText, type BalanceFor } from '../lib/lowBalance';
 import { formatMinor, minorToInputString, parseMoneyToMinor } from '../lib/money';
 import { describeOwedBalance } from '../lib/owedText';
 import {
   fillTrade,
+  formatUnitPrice,
   formatUnits,
   lastTyped,
   mulDiv,
@@ -83,6 +85,7 @@ export function TransactionDrawer({
   personBalances,
   investments,
   holdingFor,
+  balanceFor,
   recentCategoryIdsByType,
   currency,
   errorMessage,
@@ -111,6 +114,7 @@ export function TransactionDrawer({
   investments: Investment[];
   /** What is held at the end of a day, leaving one entry out of it. */
   holdingFor: (investmentId: string, dateIso: string, exceptId?: string) => Holding | undefined;
+  balanceFor: BalanceFor;
   recentCategoryIdsByType: { expense: string[]; income: string[] };
   currency: CurrencyCode;
   /** Shown inside the sheet, because page-level messages sit behind it. */
@@ -237,6 +241,20 @@ export function TransactionDrawer({
     if (clears) setErrors((prev) => ({ ...prev, [clears]: undefined }));
   };
 
+  const account = accounts.find((a) => a.id === draft.accountId);
+  const isMoneyOut = accountDirection(draft.type) < 0;
+  const availableMinor = isMoneyOut ? balanceFor(draft.accountId, draft.date, draft.id) : undefined;
+  const lowBalance = (() => {
+    const amount = parseMoneyToMinor(draft.amountInput, currency);
+    // A saved entry is only checked once something that matters here was changed.
+    const isSame =
+      mode === 'edit' &&
+      (['type', 'amountInput', 'accountId', 'date'] as const).every((key) => draft[key] === initialDraft[key]);
+    return isMoneyOut && amount.ok && !isSame
+      ? lowBalanceText(account, availableMinor, amount.minor, currency)
+      : '';
+  })();
+
   /** Where this leaves you with the person. Only for new entries: a saved one already counts. */
   const owedOutcome = (() => {
     const person = people.find((p) => p.id === draft.personId);
@@ -287,7 +305,23 @@ export function TransactionDrawer({
     }
     const units = parseScaled(draft.unitsInput, 'units');
     if (!units.ok) return '';
-    if (tradeType === 'buy') return `After this, you hold ${formatUnits(heldNow.unitsE4 + units.scaled)}.`;
+    if (tradeType === 'buy') {
+      const after = {
+        ...heldNow,
+        unitsE4: heldNow.unitsE4 + units.scaled,
+        costMinor: heldNow.costMinor + amount.minor,
+      };
+      const before = averageCostE4(heldNow, currency);
+      const average = averageCostE4(after, currency);
+      const holds = `After this, you hold ${formatUnits(after.unitsE4)}`;
+      // Something sold after that day would have taken part of this cost with it.
+      if (!before || !average || draft.date < heldNow.lastDate) return `${holds}.`;
+      const change =
+        average === before
+          ? 'the same average price'
+          : `an average price of ${formatUnitPrice(average, currency)}${mode === 'create' ? ` (${formatUnitPrice(before, currency)} now)` : ''}`;
+      return `${holds} at ${change}.`;
+    }
     if (units.scaled > availableUnitsE4) return '';
     const costMinor = mulDiv(heldThen.costMinor, units.scaled, heldThen.unitsE4);
     return `After this, you hold ${formatUnits(heldNow.unitsE4 - units.scaled)}.${describeGain(amount.minor - costMinor)}`;
@@ -504,7 +538,7 @@ export function TransactionDrawer({
         </div>
 
         <div className="space-y-2">
-          <Field label={`Amount (${currencyMeta.code})`} error={errors.amount}>
+          <Field label={`Amount (${currencyMeta.code})`} error={errors.amount} warning={lowBalance}>
             {({ className, ...control }) => (
               <input
                 {...control}
@@ -516,7 +550,7 @@ export function TransactionDrawer({
                 value={draft.amountInput}
                 onChange={(e) => changeTrade('amount', e.target.value)}
                 placeholder={currencyMeta.decimals === 0 ? '0' : '0.00'}
-                className={`${className} tabular-amount !min-h-16 !text-[32px] font-medium !placeholder:text-ink-muted/60`}
+                className={`${className} tabular-amount !min-h-16 !text-[32px] font-medium !placeholder:text-ink-muted/60 ${lowBalance ? '!text-expense' : ''}`}
               />
             )}
           </Field>
@@ -658,7 +692,17 @@ export function TransactionDrawer({
           </div>
         )}
 
-        <Field label={draft.type === 'transfer' ? 'From account' : 'Account'} error={errors.account}>
+        <Field
+          label={draft.type === 'transfer' ? 'From account' : 'Account'}
+          error={errors.account}
+          hint={
+            mode === 'create' && account && hasOwnMoney(account) && availableMinor !== undefined
+              ? availableMinor >= 0
+                ? `${formatMinor(availableMinor, currency)} available`
+                : `${formatMinor(-availableMinor, currency)} below zero`
+              : undefined
+          }
+        >
           {(control) => (
             <select
               {...control}

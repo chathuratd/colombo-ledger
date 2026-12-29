@@ -78,10 +78,9 @@ export function OverviewView({
   onDeleteTransaction,
   onViewAllTransactions,
   onFilterByAccount,
-  onFilterByPerson,
-  onFilterByInvestment,
+  onOpenPerson,
   onOpenInvestments,
-  onOpenDeposit,
+  onOpenInvestment,
   onOpenBanks,
   onManageAccounts,
   onOpenPlan,
@@ -110,10 +109,9 @@ export function OverviewView({
   onDeleteTransaction: (tx: Transaction) => void;
   onViewAllTransactions: () => void;
   onFilterByAccount: (accountId: string) => void;
-  onFilterByPerson: (personId: string) => void;
-  onFilterByInvestment: (investmentId: string) => void;
+  onOpenPerson: (person: Person) => void;
   onOpenInvestments: () => void;
-  onOpenDeposit: (holding: Holding) => void;
+  onOpenInvestment: (holding: Holding) => void;
   /** Opens one bank, or the list of them. */
   onOpenBanks: (institutionId?: string) => void;
   onManageAccounts: () => void;
@@ -200,7 +198,7 @@ export function OverviewView({
         canConfirm={activeAccounts.length > 0}
         limit={2}
         onViewAll={onOpenInvestments}
-        onOpen={onOpenDeposit}
+        onOpen={onOpenInvestment}
         onConfirmInterest={onConfirmInterest}
         onEndDeposit={onEndDeposit}
       />
@@ -513,13 +511,7 @@ export function OverviewView({
                   <li key={holding.investment.id}>
                     <button
                       type="button"
-                      onClick={() =>
-                        holding.investment.kind === 'fixed_deposit'
-                          ? onOpenDeposit(holding)
-                          : holding.entryCount > 0
-                            ? onFilterByInvestment(holding.investment.id)
-                            : onOpenInvestments()
-                      }
+                      onClick={() => onOpenInvestment(holding)}
                       className="w-full min-h-14 px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-subtle/60 active:bg-subtle transition-colors"
                     >
                       <InvestmentBadge kind={holding.investment.kind} className="size-9" />
@@ -564,9 +556,7 @@ export function OverviewView({
                   <li key={row.person.id}>
                     <button
                       type="button"
-                      onClick={() =>
-                        row.entryCount > 0 ? onFilterByPerson(row.person.id) : onOpenPlan('owed')
-                      }
+                      onClick={() => onOpenPerson(row.person)}
                       className="w-full min-h-14 px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-subtle/60 active:bg-subtle transition-colors"
                     >
                       <span className="min-w-0 flex-1 text-[15px] font-medium text-ink truncate">

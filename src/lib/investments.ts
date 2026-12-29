@@ -135,6 +135,16 @@ function plainHolding(investment: Investment, netInMinor: number) {
   };
 }
 
+/** What was paid for one unit on average, for the units still held. Null when there is nothing to divide. */
+export function averageCostE4(
+  { investment, unitsE4, costMinor }: Pick<Holding, 'investment' | 'unitsE4' | 'costMinor'>,
+  currency: CurrencyCode,
+): number | null {
+  return tracksUnits(investment.kind) && unitsE4 > 0 && costMinor > 0
+    ? priceOfUnit(costMinor, unitsE4, currency)
+    : null;
+}
+
 /** Everything held at the end of `todayIso`. Entries dated later haven't happened yet. */
 export function computePortfolio(
   investments: Investment[],
@@ -203,6 +213,20 @@ export function withNewValue(
       ? { unitPriceE4: value.priceE4 }
       : { gainMinor: value.valueMinor - holding.netInMinor };
   return { ...holding.investment, ...change, valuedOn, updatedAt };
+}
+
+/** Adds what was said about investments, such as their bank or a deposit's terms, to the named ones. */
+export function withInvestmentDetails(
+  investments: Investment[],
+  given: Array<{ investmentName: string; details: Partial<Investment> }>,
+  now: string,
+): Investment[] {
+  return investments.map((investment) => {
+    const said = given
+      .filter(({ investmentName }) => findInvestmentByName([investment], investmentName))
+      .flatMap(({ details }) => Object.entries(details).filter(([, value]) => value !== undefined));
+    return said.length > 0 ? { ...investment, ...Object.fromEntries(said), updatedAt: now } : investment;
+  });
 }
 
 export interface InvestmentUpdate {

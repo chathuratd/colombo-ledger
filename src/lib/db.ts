@@ -6,6 +6,7 @@ import type {
   CurrencyCode,
   Institution,
   Investment,
+  InvestmentValue,
   Person,
   RecurringRule,
   SavingsGoal,
@@ -19,6 +20,7 @@ import {
   goalRow,
   institutionRow,
   investmentRow,
+  investmentValueRow,
   personRow,
   prepareForUpload,
   recurringRow,
@@ -42,7 +44,8 @@ type Table =
   | 'recurring_rules'
   | 'goals'
   | 'people'
-  | 'investments';
+  | 'investments'
+  | 'investment_values';
 
 /* ---------- Errors ---------- */
 
@@ -106,11 +109,17 @@ function remove(table: Table, ...ids: string[]): Promise<void> {
   return write(requireSupabase().from(table).delete().in('id', ids));
 }
 
+export async function putInstitutionsBulk(items: Institution[]): Promise<void> {
+  if (items.length > 0) await upsert('institutions', items.map(institutionRow.to));
+}
 export const putInstitution = (institution: Institution) =>
   upsert('institutions', [institutionRow.to(institution)]);
 export const deleteInstitutionRecord = (id: string) => remove('institutions', id);
 
 export const putAccount = (account: Account) => upsert('accounts', [accountRow.to(account)]);
+export async function putAccountsBulk(items: Account[]): Promise<void> {
+  if (items.length > 0) await upsert('accounts', items.map(accountRow.to));
+}
 export const deleteAccountRecord = (id: string) => remove('accounts', id);
 
 export const putPerson = (person: Person) => upsert('people', [personRow.to(person)]);
@@ -123,7 +132,12 @@ export async function putPeopleBulk(items: Person[]): Promise<void> {
 export async function putInvestmentsBulk(items: Investment[]): Promise<void> {
   if (items.length > 0) await upsert('investments', items.map(investmentRow.to));
 }
+/** The database removes its prices over time with it. */
 export const deleteInvestmentRecord = (id: string) => remove('investments', id);
+/** Only to bring back what was deleted: the database writes new ones down by itself. */
+export async function putInvestmentValuesBulk(items: InvestmentValue[]): Promise<void> {
+  if (items.length > 0) await upsert('investment_values', items.map(investmentValueRow.to));
+}
 
 /**
  * Moves a deposit on and adds its entries, together. Undo is the same step backwards, removing them.
@@ -300,6 +314,7 @@ export async function loadLedger(): Promise<LedgerSnapshot | null> {
     goals,
     people,
     investments,
+    investmentValues,
   ] = await Promise.all([
     requireSupabase().auth.getUser(),
     readAll<Parameters<typeof institutionRow.from>[0]>('institutions'),
@@ -311,6 +326,7 @@ export async function loadLedger(): Promise<LedgerSnapshot | null> {
     readAll<Parameters<typeof goalRow.from>[0]>('goals'),
     readAll<Parameters<typeof personRow.from>[0]>('people'),
     readAll<Parameters<typeof investmentRow.from>[0]>('investments'),
+    readAll<Parameters<typeof investmentValueRow.from>[0]>('investment_values'),
   ]);
   if (user.error) throw new Error(describeError(user.error));
   savedPreferences = readPreferences(user.data.user.user_metadata);
@@ -327,6 +343,7 @@ export async function loadLedger(): Promise<LedgerSnapshot | null> {
       goals: goals.map(goalRow.from),
       people: people.map(personRow.from),
       investments: investments.map(investmentRow.from),
+      investmentValues: investmentValues.map(investmentValueRow.from),
     },
     savedPreferences.currency,
   );
@@ -378,6 +395,7 @@ export async function clearAllLedgerData(currency: CurrencyCode): Promise<void> 
       goals: [],
       people: [],
       investments: [],
+      investmentValues: [],
     },
     currency,
   );

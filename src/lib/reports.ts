@@ -1,5 +1,5 @@
 import type { Account, Category, CategoryKind, Transaction } from '../types';
-import { formatMonthLabel, shiftMonthKey } from './dates';
+import { formatMonthLabel, formatShortMonth, shiftMonthKey } from './dates';
 import { accountDirection } from './ledger';
 
 export interface CategoryBreakdownItem {
@@ -101,12 +101,6 @@ export interface MonthlySeriesPoint {
   expenseMinor: number;
   netMinor: number;
   savingsRate: number | null;
-}
-
-function formatShortMonth(monthKey: string): string {
-  const [y, m] = monthKey.split('-').map(Number);
-  if (!y || !m) return monthKey;
-  return new Intl.DateTimeFormat('en-US', { month: 'short' }).format(new Date(y, m - 1, 1));
 }
 
 export function computeMonthlySeries(
