@@ -89,6 +89,7 @@ import {
 import { computeAccountBalances, countTransactionsForAccount } from './lib/ledger';
 import type { BalanceFor } from './lib/lowBalance';
 import { formatMinor, minorToInputString } from './lib/money';
+import { parseHash } from './lib/navigation';
 import { computeOwedSummary } from './lib/owed';
 import {
   nextDueDateAfter,
@@ -96,6 +97,7 @@ import {
   withFollowedAmounts,
   type BudgetChange,
 } from './lib/planning';
+import { onReminderTap } from './lib/reminderDevice';
 import { fillTrade, scaledToInputString } from './lib/units';
 import { useAppLocation } from './lib/useAppLocation';
 import {
@@ -221,6 +223,14 @@ export default function App({
 
   const { location, navigate, goBack } = useAppLocation();
   const { route, planTab } = location;
+  useEffect(
+    () =>
+      onReminderTap((hash) => {
+        // Never leaves a form that is open.
+        if (!document.querySelector('dialog[open]')) navigate(parseHash(hash));
+      }),
+    [navigate],
+  );
   const [selectedMonth, setSelectedMonth] = useState<string>(() => toMonthKey());
   const [filters, setFilters] = useState<TransactionFilters>(DEFAULT_FILTERS);
 

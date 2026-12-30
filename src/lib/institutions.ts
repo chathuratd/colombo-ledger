@@ -1,5 +1,5 @@
-import type { Account, Institution, Investment } from '../types';
-import type { Holding } from './investments';
+import type { Account, Institution, Investment } from '../types.ts';
+import type { Holding } from './investments.ts';
 
 const nameKey = (name: string) => name.trim().toLowerCase();
 

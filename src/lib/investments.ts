@@ -4,8 +4,8 @@ import {
   type Investment,
   type InvestmentKind,
   type Transaction,
-} from '../types';
-import { mulDiv, priceOfUnit, valueOfUnits } from './units';
+} from '../types.ts';
+import { mulDiv, priceOfUnit, valueOfUnits } from './units.ts';
 
 export interface Holding {
   investment: Investment;

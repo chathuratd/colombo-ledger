@@ -1,8 +1,8 @@
-import type { FdInterestMethod, FdInterestPayout, FdTermUnit, Investment, Transaction } from '../types';
-import { formatDateWithYear, isCalendarDate, shiftIsoDate, toLocalIsoDate } from './dates';
-import type { Holding } from './investments';
-import { diffDaysIso } from './planning';
-import { mulDiv } from './units';
+import type { FdInterestMethod, FdInterestPayout, FdTermUnit, Investment, Transaction } from '../types.ts';
+import { formatDateWithYear, isCalendarDate, shiftIsoDate, toLocalIsoDate } from './dates.ts';
+import type { Holding } from './investments.ts';
+import { diffDaysIso } from './planning.ts';
+import { mulDiv } from './units.ts';
 
 export const DEFAULT_REMINDER_DAYS = 7;
 export const MAX_TERM = 36_500;

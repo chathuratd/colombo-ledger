@@ -1,4 +1,4 @@
-import type { Account, AccountColor, AccountType } from '../types';
+import type { Account, AccountColor, AccountType } from '../types.ts';
 
 /**
  * Shades live in index.css as --account-*, one set per theme. The order keeps neighbours easy to

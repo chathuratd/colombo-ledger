@@ -1,7 +1,7 @@
 # Colombo Ledger
 
 A personal money tracker for phones and computers: accounts, budgets, bills, money owed, goals,
-investments, reports and voice entry. Data is kept in your own [Supabase](https://supabase.com) project.
+investments, reports, reminders and voice entry. Data is kept in your own [Supabase](https://supabase.com) project.
 
 ## Run locally
 
@@ -20,11 +20,12 @@ investments, reports and voice entry. Data is kept in your own [Supabase](https:
    | `VITE_SUPABASE_URL` | Your project's URL, `https://<project-ref>.supabase.co` | No |
    | `VITE_SUPABASE_PUBLISHABLE_KEY` | Your project's publishable key | No |
    | `GEMINI_API_KEY` | Needed for voice entry only | **Yes** |
+   | `SUPABASE_SECRET_KEY`, `REMINDER_PRIVATE_KEY`, `CRON_SECRET` | Needed for [reminders](#reminders) only | **Yes** |
    | `GEMINI_TRANSCRIBE_MODEL`, `GEMINI_TEXT_MODEL` | Optional, to use other Gemini models | No |
    | `SUPABASE_DB_PASSWORD` | Optional, for the Supabase CLI only. The app never reads it | **Yes** |
 
    Anything that starts with `VITE_` ends up in the browser, so never give a secret a name like that,
-   and never use the `service_role` or secret key in this app.
+   and never put the `service_role` or secret key in one of those.
 
 3. Create the tables. See [Database](#database).
 
@@ -54,6 +55,7 @@ settings on their site as they are.
    The two `VITE_` values are built into the site, so every change to them needs a new deploy.
 5. In Supabase, under Authentication, URL Configuration, set the Site URL to the site's address and add
    that address to the redirect URLs, along with `http://localhost:3000` if you still run it locally.
+6. To get notifications for what is due, set up [reminders](#reminders). Everything else works without them.
 
 Anyone who can open the site can try to sign up, and everyone signed in uses your Gemini key. If the
 ledger is only for you, create your account and then turn off new sign-ups in Supabase under
@@ -64,6 +66,9 @@ Authentication.
 | `server/voice.ts` | Voice entry. The same code runs everywhere |
 | `api/voice/parse.ts` | Runs it on Vercel |
 | `netlify/functions/voice-parse.ts` | Runs it on Netlify |
+| `server/reminders.ts` | Reminders. The same code runs everywhere |
+| `api/reminders/` | Runs them on Vercel. `vercel.json` sets the time of the daily check |
+| `netlify/functions/reminders*.ts` | Runs them on Netlify, and sets the time there |
 | `server.ts` | Runs the whole app on your computer, or on a host that keeps a Node server running (`npm run build`, then `npm start` with `NODE_ENV=production`) |
 
 ## Database
@@ -85,6 +90,8 @@ Create the tables in **one** of these ways:
      and keeps every bank and company in one list.
   6. `20261231090000_worth_over_time_and_following_goals.sql` keeps the prices you enter over time, and lets
      a goal follow an account or an investment.
+  7. `20261231150000_reminders.sql` remembers which devices want reminders. The app works without it, except
+     for reminders.
 - **With the Supabase CLI**, which reads `SUPABASE_DB_PASSWORD` from your terminal's environment:
 
   ```
@@ -145,6 +152,35 @@ their limit isn't known.
 One list holds every bank, broker and fund company. Each has a page with its accounts, cards, deposits and
 investments, and what they add up to. Open it from Home, or from the side menu on a computer. A bank can be
 deleted once nothing uses it.
+
+## Reminders
+
+A phone or computer can show a notification, also while the app is closed, when a bill or fixed deposit is
+due or a budget has been passed. Each one is turned on under Settings, on the device itself.
+
+To set them up on the host:
+
+1. Run `20261231150000_reminders.sql`. See [Database](#database).
+2. Run `npm run reminder-keys` once. It prints `REMINDER_PRIVATE_KEY` and `CRON_SECRET`.
+3. In Supabase, under Project Settings, API Keys, make a secret key for this alone. That is
+   `SUPABASE_SECRET_KEY`. It can read every ledger in the project, so treat it like a password.
+4. Add all three to the host's environment variables, marked as secret, and deploy again.
+
+How they work:
+
+- **Once a day**, at 2:00 UTC (7:30 in Sri Lanka), the host starts a check. Vercel's free plan may start it up
+  to an hour later. To change the time, edit `vercel.json` or `netlify/functions/reminders-daily.ts`.
+- **Bills** are mentioned from the reminder day set on the bill, again on the day itself, and once when late.
+  **Deposits** are mentioned before they mature and when there is interest to confirm. **Budgets** are
+  mentioned once a month. Everything new on one day comes as one notification.
+- **Amounts are never in them**, because a phone shows notifications while it is locked. Names are.
+- They go through the browser maker's own service, such as Google's for Chrome, sealed so that only the
+  device can read them. The app never sends to any other address.
+- Signing out turns them off on that device. iPhones and iPads need the app on the home screen first.
+- New keys from `npm run reminder-keys` stop the reminders on every device until each turns them on again.
+
+`npm run dev` can turn reminders on and send a test once the same settings are in `.env.local`, but nothing
+starts the daily check there.
 
 ## Email sign-in
 

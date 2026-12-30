@@ -47,6 +47,7 @@ import {
   type FullLedgerBackup,
 } from '../lib/portability';
 import { prepareForUpload } from '../lib/ledgerRows';
+import { RemindersSetting } from './RemindersSetting';
 import { Sheet } from './Sheet';
 import { SkippedList } from './WelcomeView';
 import {
@@ -609,7 +610,7 @@ export function SettingsView({
     <div className={`${pageClass} max-w-[720px]`}>
       <PageHeading
         title="Settings"
-        description="Your sign-in, currency, appearance, categories, and data."
+        description="Your sign-in, currency, appearance, reminders, categories, and data."
       />
 
       <section aria-label="Your sign-in" className={`${card} p-4 sm:px-5 space-y-2`}>
@@ -673,6 +674,7 @@ export function SettingsView({
             onChange={onThemeChange}
           />
         </div>
+        <RemindersSetting />
       </section>
 
       <section aria-labelledby="categories-heading">

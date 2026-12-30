@@ -4,8 +4,10 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/voice/parse.ts": { "maxDuration": 60 }
+    "api/voice/parse.ts": { "maxDuration": 60 },
+    "api/reminders/daily.ts": { "maxDuration": 60 }
   },
+  "crons": [{ "path": "/api/reminders/daily", "schedule": "0 2 * * *" }],
   "headers": [
     {
       "source": "/(.*)",

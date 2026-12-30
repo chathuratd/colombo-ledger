@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import { projectOrigin } from '../src/lib/projectUrl.ts';
 import { DEFAULT_CURRENCY } from '../src/types.ts';
+import { reply, setting } from './http.ts';
 
 /**
  * Turns a spoken or typed note into draft entries. It takes and returns the web's own Request and
@@ -12,11 +13,6 @@ import { DEFAULT_CURRENCY } from '../src/types.ts';
 const MAX_BODY_BYTES = 4_400_000;
 /** Netlify ends a function after 60 seconds. Answer before that, so people see why. */
 const DEADLINE_MS = 50_000;
-
-const setting = (name: string) => (process.env[name] ?? '').trim();
-
-const reply = (status: number, body: unknown) =>
-  Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 
 /**
  * Voice entry spends the Gemini key's quota, so only people signed in to this app may use it.
