@@ -1,3 +1,4 @@
+import { reminderChoicesRow, type ReminderChoices, type ReminderChoicesRow } from './reminders';
 import { CONNECTION_ERROR, isConnectionError, requireSupabase, supabase } from './supabase';
 
 /** Turning reminders on and off for this phone or computer. The server sends them (server/reminders.ts). */
@@ -13,6 +14,13 @@ export type ReminderState =
   | { kind: 'not-set-up' };
 
 const DEVICES = 'reminder_devices';
+const CHOICES = 'reminder_choices';
+/** More than anyone gets in a few months. Older ones are about dates long past. */
+const RECENT_SENT = 500;
+
+/** The SQL file that adds the table hasn't been run. */
+const isMissingTable = (error: { code?: string } | null) =>
+  error?.code === 'PGRST205' || error?.code === '42P01';
 
 const isSupported = () =>
   'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
@@ -49,8 +57,7 @@ export async function readReminderState(): Promise<ReminderState> {
       .from(DEVICES)
       .select('endpoint')
       .eq('endpoint', subscription?.endpoint ?? '');
-    // The SQL file for reminders hasn't been run.
-    if (error?.code === 'PGRST205' || error?.code === '42P01') return { kind: 'not-set-up' };
+    if (isMissingTable(error)) return { kind: 'not-set-up' };
     if (error) throw new Error(error.message);
     if (Notification.permission === 'denied') return { kind: 'blocked' };
     return { kind: data.length > 0 ? 'on' : 'off', publicKey };
@@ -101,6 +108,39 @@ export async function turnOffReminders(): Promise<void> {
   const { error } = await requireSupabase().from(DEVICES).delete().eq('endpoint', subscription.endpoint);
   if (error) throw failure(new Error(error.message));
   await subscription.unsubscribe();
+}
+
+export interface ReminderPlan {
+  choices: ReminderChoices;
+  /** The keys of what was sent before, so the app doesn't announce it again. */
+  sent: ReadonlySet<string>;
+}
+
+/** Null when choosing isn't possible yet, because its SQL file hasn't been run. */
+export async function readReminderPlan(): Promise<ReminderPlan | null> {
+  try {
+    const client = requireSupabase();
+    const [choices, sent] = await Promise.all([
+      client.from(CHOICES).select('bills,deposits,budgets_near,budgets_over,send_at').maybeSingle(),
+      client.from('reminders_sent').select('key').order('sent_at', { ascending: false }).limit(RECENT_SENT),
+    ]);
+    if (isMissingTable(choices.error)) return null;
+    const error = choices.error ?? sent.error;
+    if (error) throw new Error(error.message);
+    return {
+      choices: reminderChoicesRow.from(choices.data as ReminderChoicesRow | null),
+      sent: new Set((sent.data as Array<{ key: string }>).map((row) => row.key)),
+    };
+  } catch (error) {
+    throw failure(error);
+  }
+}
+
+export async function saveReminderChoices(choices: ReminderChoices): Promise<void> {
+  const { error } = await requireSupabase()
+    .from(CHOICES)
+    .upsert(reminderChoicesRow.to(choices), { onConflict: 'user_id' });
+  if (error) throw failure(new Error(error.message));
 }
 
 /** Asks the server to send one now, the same way as the daily check. */

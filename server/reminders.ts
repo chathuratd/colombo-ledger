@@ -13,7 +13,14 @@ import {
   type TransactionRow,
 } from '../src/lib/ledgerRows.ts';
 import { projectOrigin } from '../src/lib/projectUrl.ts';
-import { findReminders, toNotification, type ReminderNotification } from '../src/lib/reminders.ts';
+import {
+  findReminders,
+  reminderChoicesRow,
+  toNotification,
+  type ReminderChoicesRow,
+  type ReminderNotification,
+  type SendAt,
+} from '../src/lib/reminders.ts';
 import { reply, setting } from './http.ts';
 
 /**
@@ -31,6 +38,8 @@ interface Device {
 /** One person, as reminder_data returns them. */
 interface PersonData {
   user_id: string;
+  /** Null until they change one, and missing until the eighth SQL file has been run. */
+  choices?: ReminderChoicesRow | null;
   /** The one used last comes first. */
   devices: Device[];
   recurring_rules: RecurringRuleRow[];
@@ -210,7 +219,7 @@ export async function handleRemindersRequest(request: Request): Promise<Response
   return reply(502, { error: 'The test couldn’t be sent just now. Please try again.' });
 }
 
-/* ---------- The daily check ---------- */
+/* ---------- The daily checks, one in the morning and one in the evening ---------- */
 
 function todayIn(timeZone: string, now: Date): string {
   try {
@@ -241,6 +250,7 @@ async function remind(
       transactions: person.transactions.map(transactionRow.from),
     },
     todayIn(person.devices[0].time_zone, now),
+    reminderChoicesRow.from(person.choices),
   );
   if (found.length === 0) return 'nothing';
 
@@ -277,14 +287,19 @@ async function remind(
   return 'failed';
 }
 
-/** Goes through everyone who turned reminders on. Answers with counts only, never with names. */
-export async function sendDailyReminders(site: string, now = new Date()): Promise<Response> {
+/** Goes through everyone who wants theirs at this time. Answers with counts only, never with names. */
+export async function sendDailyReminders(
+  site: string,
+  sendAt: SendAt,
+  now = new Date(),
+): Promise<Response> {
   const key = setting('SUPABASE_SECRET_KEY');
   if (!key || !senderKeys() || !projectOrigin(setting('VITE_SUPABASE_URL'))) return reply(503, NOT_SET_UP);
 
   let people: PersonData[];
   try {
-    people = await database<PersonData[]>('rpc/reminder_data', { key, method: 'POST', body: {} });
+    const everyone = await database<PersonData[]>('rpc/reminder_data', { key, method: 'POST', body: {} });
+    people = everyone.filter((person) => reminderChoicesRow.from(person.choices).sendAt === sendAt);
   } catch (error) {
     console.error('Reminders: could not read the database.', error instanceof Error ? error.message : '');
     return reply(502, { error: 'The database couldn’t be read. Check SUPABASE_SECRET_KEY and that every SQL file has been run.' });
@@ -312,7 +327,7 @@ export async function sendDailyReminders(site: string, now = new Date()): Promis
 }
 
 /** For hosts that start the check by opening an address. Only they know CRON_SECRET. */
-export async function handleDailyRequest(request: Request): Promise<Response> {
+export async function handleDailyRequest(request: Request, sendAt: SendAt): Promise<Response> {
   const secret = setting('CRON_SECRET');
   if (!secret) return reply(503, NOT_SET_UP);
   const given = Buffer.from(request.headers.get('authorization') ?? '');
@@ -320,5 +335,5 @@ export async function handleDailyRequest(request: Request): Promise<Response> {
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
     return reply(401, { error: 'Only the host’s daily check can start this.' });
   }
-  return sendDailyReminders(new URL(request.url).origin);
+  return sendDailyReminders(new URL(request.url).origin, sendAt);
 }

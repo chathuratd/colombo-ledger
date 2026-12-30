@@ -5,9 +5,13 @@
   "outputDirectory": "dist",
   "functions": {
     "api/voice/parse.ts": { "maxDuration": 60 },
-    "api/reminders/daily.ts": { "maxDuration": 60 }
+    "api/reminders/daily.ts": { "maxDuration": 60 },
+    "api/reminders/evening.ts": { "maxDuration": 60 }
   },
-  "crons": [{ "path": "/api/reminders/daily", "schedule": "0 2 * * *" }],
+  "crons": [
+    { "path": "/api/reminders/daily", "schedule": "0 2 * * *" },
+    { "path": "/api/reminders/evening", "schedule": "0 14 * * *" }
+  ],
   "headers": [
     {
       "source": "/(.*)",

@@ -674,7 +674,13 @@ export function SettingsView({
             onChange={onThemeChange}
           />
         </div>
-        <RemindersSetting />
+      </section>
+
+      <section aria-labelledby="reminders-heading">
+        <SectionBar id="reminders-heading" title="Reminders" />
+        <div className={`${card} p-4 sm:p-5 space-y-5`}>
+          <RemindersSetting data={{ recurring, investments, budgets, categories, transactions }} />
+        </div>
       </section>
 
       <section aria-labelledby="categories-heading">
