@@ -5,10 +5,10 @@ import type {
   RecurringRule,
   SavingsGoal,
   Transaction,
-} from '../types';
-import { shiftMonthKey, toLocalIsoDate } from './dates';
-import type { Holding } from './investments';
-import { accountDirection } from './ledger';
+} from '../types.ts';
+import { shiftMonthKey, toLocalIsoDate } from './dates.ts';
+import type { Holding } from './investments.ts';
+import { accountDirection } from './ledger.ts';
 
 export type BudgetStatus = 'ok' | 'near' | 'over';
 

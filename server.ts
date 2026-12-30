@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { handleDailyRequest, handleRemindersRequest } from './server/reminders.ts';
 import { handleVoiceRequest } from './server/voice.ts';
 
 // Runs the app on this computer (npm run dev), or on any host that keeps a Node server running
@@ -16,12 +17,12 @@ loadEnv({ path: [path.join(root, '.env.local'), path.join(root, '.env')], quiet:
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
-async function createApp() {
-  const app = express();
-
-  app.all('/api/voice/parse', async (req: ExpressRequest, res: ExpressResponse) => {
+/** Lets Express serve a function written for Vercel and Netlify. */
+const serve =
+  (handle: (request: Request) => Promise<Response>) =>
+  async (req: ExpressRequest, res: ExpressResponse) => {
     const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
-    const answer = await handleVoiceRequest(
+    const answer = await handle(
       new Request(`http://localhost${req.originalUrl}`, {
         method: req.method,
         headers: { authorization: req.get('authorization') ?? '', 'content-length': req.get('content-length') ?? '' },
@@ -31,7 +32,15 @@ async function createApp() {
     // An upload refused before it was read leaves the connection unusable for the next request.
     if (!req.readableEnded) res.set('Connection', 'close');
     res.status(answer.status).set(Object.fromEntries(answer.headers)).send(await answer.text());
-  });
+  };
+
+async function createApp() {
+  const app = express();
+
+  app.all('/api/voice/parse', serve(handleVoiceRequest));
+  app.all('/api/reminders', serve(handleRemindersRequest));
+  // Nothing starts this by itself here. A host that runs this file needs its own daily job for it.
+  app.all('/api/reminders/daily', serve(handleDailyRequest));
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');

@@ -9,11 +9,11 @@ import type {
   TransactionDraft,
   TransactionFilters,
   TransactionType,
-} from '../types';
-import { isOwedType, isTradeType, tracksUnits } from '../types';
-import { isCalendarDate } from './dates';
-import { minorToInputString, parseMoneyToMinor } from './money';
-import { formatUnits, parseScaled } from './units';
+} from '../types.ts';
+import { isOwedType, isTradeType, tracksUnits } from '../types.ts';
+import { isCalendarDate } from './dates.ts';
+import { minorToInputString, parseMoneyToMinor } from './money.ts';
+import { formatUnits, parseScaled } from './units.ts';
 
 export interface MonthlySummary {
   monthKey: string;

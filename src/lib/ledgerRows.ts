@@ -9,17 +9,17 @@ import type {
   RecurringRule,
   SavingsGoal,
   Transaction,
-} from '../types';
+} from '../types.ts';
 import {
   accountSupportsInstitution,
   isOwedType,
   isTradeType,
   tracksUnits,
-} from '../types';
-import { accountColorOf } from './accountColors';
-import { isCalendarDate } from './dates';
-import { joinSameNames } from './institutions';
-import { dueDayOf } from './planning';
+} from '../types.ts';
+import { accountColorOf } from './accountColors.ts';
+import { isCalendarDate } from './dates.ts';
+import { joinSameNames } from './institutions.ts';
+import { dueDayOf } from './planning.ts';
 
 /** Everything in a ledger except settings. */
 export interface LedgerData {

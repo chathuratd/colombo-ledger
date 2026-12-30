@@ -1,4 +1,4 @@
-import { CURRENCIES, type CurrencyCode } from '../types';
+import { CURRENCIES, type CurrencyCode } from '../types.ts';
 
 export interface ParseMoneyResult {
   ok: true;

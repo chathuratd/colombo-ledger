@@ -1,6 +1,7 @@
 import type { Session } from '@supabase/supabase-js';
 import { useCallback, useEffect, useState } from 'react';
 import App from '../App';
+import { forgetReminderDevice, refreshReminderDevice } from '../lib/reminderDevice';
 import { CONNECTION_ERROR, isConnectionError, openedRecoveryLink, supabase } from '../lib/supabase';
 import { LoadingLedgerSkeleton } from './FeedbackStates';
 import { AuthPage, NewPasswordView, SignInView } from './SignInView';
@@ -21,7 +22,13 @@ export function AuthGate() {
     return () => data.subscription.unsubscribe();
   }, []);
 
+  const userId = session?.user.id;
+  useEffect(() => {
+    if (userId) void refreshReminderDevice();
+  }, [userId]);
+
   const signOut = useCallback(async () => {
+    await forgetReminderDevice();
     // Only this device; other phones and computers stay signed in.
     const result = await supabase?.auth.signOut({ scope: 'local' });
     const message = result?.error?.message ?? '';

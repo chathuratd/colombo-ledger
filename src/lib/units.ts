@@ -1,5 +1,5 @@
-import { CURRENCIES, type CurrencyCode } from '../types';
-import { minorToInputString, parseMoneyToMinor } from './money';
+import { CURRENCIES, type CurrencyCode } from '../types.ts';
+import { minorToInputString, parseMoneyToMinor } from './money.ts';
 
 /**
  * Units and unit prices carry up to four decimals, so they are kept as whole ten-thousandths ("E4"):
