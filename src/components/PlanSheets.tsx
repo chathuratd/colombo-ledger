@@ -960,7 +960,7 @@ export function RecordBillSheet({
             }}
           >
             {accounts
-              .filter((a) => !a.archived || a.id === rule.accountId)
+              .filter((a) => (!a.archived && a.type !== 'loan') || a.id === rule.accountId)
               .map((acc) => (
                 <option key={acc.id} value={acc.id}>
                   {acc.name}

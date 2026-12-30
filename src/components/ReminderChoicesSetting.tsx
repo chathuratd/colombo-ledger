@@ -15,6 +15,7 @@ import { btnSecondary, FieldError, Segmented } from './ui';
 
 const KINDS: Array<{ kind: ReminderKind; label: string }> = [
   { kind: 'bills', label: 'Bills' },
+  { kind: 'cards', label: 'Card and loan payments' },
   { kind: 'deposits', label: 'Fixed deposits' },
   { kind: 'budgetsNear', label: 'Budgets close to their limit' },
   { kind: 'budgetsOver', label: 'Budgets I’ve gone over' },
@@ -147,7 +148,7 @@ export function ReminderChoicesSetting({ data }: { data: ReminderData }) {
           </label>
         ))}
         <p id={kindsHintId} className="text-[13px] text-ink-muted leading-snug">
-          How many days ahead is set in each bill and deposit, under “Remind days before”.
+          How many days ahead is set in each bill, card, loan and deposit, under “Remind days before”.
         </p>
       </fieldset>
 

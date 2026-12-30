@@ -1,13 +1,17 @@
 import { createECDH, timingSafeEqual } from 'node:crypto';
 import { generateRequestDetails } from 'web-push';
 import {
+  accountRow,
   budgetRow,
   categoryRow,
+  installmentPlanRow,
   investmentRow,
   recurringRow,
   transactionRow,
+  type AccountRow,
   type BudgetRow,
   type CategoryRow,
+  type InstallmentPlanRow,
   type InvestmentRow,
   type RecurringRuleRow,
   type TransactionRow,
@@ -44,6 +48,9 @@ interface PersonData {
   devices: Device[];
   recurring_rules: RecurringRuleRow[];
   investments: InvestmentRow[];
+  /** Both missing until the tenth SQL file has been run. */
+  accounts?: AccountRow[];
+  installment_plans?: InstallmentPlanRow[];
   budgets: BudgetRow[];
   categories: CategoryRow[];
   transactions: TransactionRow[];
@@ -245,6 +252,8 @@ async function remind(
     {
       recurring: person.recurring_rules.map(recurringRow.from),
       investments: person.investments.map(investmentRow.from),
+      accounts: (person.accounts ?? []).map(accountRow.from),
+      installmentPlans: (person.installment_plans ?? []).map(installmentPlanRow.from),
       budgets: person.budgets.map(budgetRow.from),
       categories: person.categories.map(categoryRow.from),
       transactions: person.transactions.map(transactionRow.from),

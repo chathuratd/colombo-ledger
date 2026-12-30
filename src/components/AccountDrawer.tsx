@@ -4,24 +4,42 @@ import {
   ACCOUNT_TYPE_LABELS,
   accountSupportsInstitution,
   CURRENCIES,
+  type Account,
   type AccountColor,
   type AccountDraft,
   type AccountType,
+  type CreditDraft,
   type CurrencyCode,
   type Institution,
 } from '../types';
 import { ACCOUNT_COLORS, accountColorVar } from '../lib/accountColors';
+import { readCreditDraft, type CreditDetails, type CreditErrors } from '../lib/creditDraft';
 import { validateAccountDraft } from '../lib/ledger';
 import { AccountIcon } from './AccountIcon';
 import { ChipPicker } from './ChipPicker';
+import { AmountInput } from './DepositSheets';
 import { Sheet } from './Sheet';
 import { SignedAmountInput } from './SignedAmountInput';
 import { btnDanger, btnPrimary, btnSecondary, Field, FieldError } from './ui';
+
+export interface AccountPayload {
+  id?: string;
+  name: string;
+  type: AccountType;
+  color: AccountColor;
+  openingBalanceMinor: number;
+  institutionId?: string;
+  note: string;
+  details: CreditDetails;
+}
+
+const DAYS = Array.from({ length: 31 }, (_, i) => String(i + 1));
 
 export function AccountDrawer({
   isOpen,
   mode,
   initialDraft,
+  existing,
   institutions,
   currency,
   linkedTransactionCount,
@@ -34,6 +52,8 @@ export function AccountDrawer({
   isOpen: boolean;
   mode: 'create' | 'edit';
   initialDraft: AccountDraft;
+  /** The account being edited. */
+  existing?: Account;
   institutions: Institution[];
   currency: CurrencyCode;
   linkedTransactionCount: number;
@@ -41,19 +61,12 @@ export function AccountDrawer({
   errorMessage?: string;
   onClose: () => void;
   onAddInstitution: (name: string) => Promise<string | null>;
-  onSave: (payload: {
-    id?: string;
-    name: string;
-    type: AccountType;
-    color: AccountColor;
-    openingBalanceMinor: number;
-    institutionId?: string;
-    note: string;
-  }) => Promise<void>;
+  onSave: (payload: AccountPayload) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<AccountDraft>(initialDraft);
   const [errors, setErrors] = useState<Partial<Record<'name' | 'openingBalance', string>>>({});
+  const [creditErrors, setCreditErrors] = useState<CreditErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
 
@@ -61,17 +74,21 @@ export function AccountDrawer({
     if (isOpen) {
       setDraft(initialDraft);
       setErrors({});
+      setCreditErrors({});
       setSubmitting(false);
     }
   }, [isOpen, initialDraft]);
 
   async function handleSubmit() {
     const validation = validateAccountDraft(draft, currency);
+    const credit = readCreditDraft(draft.type, draft.credit, currency, existing);
+    setErrors(validation.errors);
+    setCreditErrors(credit.errors);
     if (
       Object.keys(validation.errors).length > 0 ||
+      Object.keys(credit.errors).length > 0 ||
       validation.openingBalanceMinor === undefined
     ) {
-      setErrors(validation.errors);
       return;
     }
 
@@ -82,11 +99,13 @@ export function AccountDrawer({
         name: draft.name.trim(),
         type: draft.type,
         color: draft.color,
-        openingBalanceMinor: validation.openingBalanceMinor,
+        // A loan is typed in as what is owed.
+        openingBalanceMinor: isLoan ? -validation.openingBalanceMinor || 0 : validation.openingBalanceMinor,
         institutionId: accountSupportsInstitution(draft.type)
           ? draft.institutionId || undefined
           : undefined,
         note: draft.note.trim(),
+        details: credit.details,
       });
     } finally {
       setSubmitting(false);
@@ -94,6 +113,117 @@ export function AccountDrawer({
   }
 
   const canDelete = mode === 'edit' && draft.id && onDelete;
+  const isLoan = draft.type === 'loan';
+  const updateCredit = (patch: Partial<CreditDraft>) => {
+    setDraft((prev) => ({ ...prev, credit: { ...prev.credit, ...patch } }));
+    setCreditErrors((prev) => {
+      const next = { ...prev };
+      for (const field of Object.keys(patch) as Array<keyof CreditDraft>) delete next[field];
+      return next;
+    });
+  };
+
+  const creditAmount = (field: 'limit' | 'payment', label: string, hint?: string) => (
+    <Field label={label} error={creditErrors[field]} hint={hint}>
+      {(control) => (
+        <AmountInput
+          control={control}
+          value={draft.credit[field]}
+          currency={currency}
+          onChange={(next) => updateCredit({ [field]: next })}
+        />
+      )}
+    </Field>
+  );
+  const dayOfMonth = (field: 'statementDay' | 'dueDay', label: string) => (
+    <Field label={label} error={creditErrors[field]}>
+      {(control) => (
+        <select
+          {...control}
+          value={draft.credit[field]}
+          onChange={(e) => updateCredit({ [field]: e.target.value })}
+        >
+          <option value="">Not set</option>
+          {DAYS.map((day) => (
+            <option key={day} value={day}>
+              {day}
+            </option>
+          ))}
+        </select>
+      )}
+    </Field>
+  );
+  const shortNumber = (field: 'paymentsLeft' | 'reminderDays', label: string) => (
+    <Field label={label} error={creditErrors[field]}>
+      {(control) => (
+        <input
+          {...control}
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          value={draft.credit[field]}
+          onChange={(e) => updateCredit({ [field]: e.target.value })}
+        />
+      )}
+    </Field>
+  );
+
+  const cardFields = (
+    <>
+      {creditAmount('limit', `Credit limit (${CURRENCIES[currency].code}, optional)`, 'Shows what you can still spend, and warns before you go over.')}
+      <div className="space-y-1.5">
+        <div className="grid grid-cols-2 gap-3">
+          {dayOfMonth('statementDay', 'Statement day')}
+          {dayOfMonth('dueDay', 'Payment due day')}
+        </div>
+        <p className="text-[13px] text-ink-muted leading-snug">
+          Both are on your statement. The app then shows what is due, and when.
+        </p>
+      </div>
+      {(draft.credit.statementDay || draft.credit.dueDay) && shortNumber('reminderDays', 'Remind days before')}
+    </>
+  );
+
+  const loanFields = (
+    <>
+      <div className="space-y-1.5">
+      <div className="grid grid-cols-2 gap-3">
+        {creditAmount('payment', 'Monthly payment')}
+        <Field label="Interest a year (%)" error={creditErrors.rate}>
+          {(control) => (
+            <input
+              {...control}
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="e.g. 14.5"
+              value={draft.credit.rate}
+              onChange={(e) => updateCredit({ rate: e.target.value })}
+              className={`${control.className} tabular-amount font-medium`}
+            />
+          )}
+        </Field>
+      </div>
+      <p className="text-[13px] text-ink-muted leading-snug">
+        Leave the interest blank if what you owe already includes it.
+      </p>
+      </div>
+      <Field label="Next payment due" error={creditErrors.nextDueDate}>
+        {(control) => (
+          <input
+            {...control}
+            type="date"
+            value={draft.credit.nextDueDate}
+            onChange={(e) => updateCredit({ nextDueDate: e.target.value })}
+          />
+        )}
+      </Field>
+      <div className="grid grid-cols-2 gap-3">
+        {shortNumber('paymentsLeft', 'Payments left')}
+        {shortNumber('reminderDays', 'Remind days before')}
+      </div>
+    </>
+  );
 
   return (
     <Sheet
@@ -102,7 +232,7 @@ export function AccountDrawer({
       isDirty={!submitting && JSON.stringify(draft) !== JSON.stringify(initialDraft)}
       variant="side"
       widthClass="md:max-w-[420px]"
-      title={mode === 'edit' ? 'Edit account' : 'Add account'}
+      title={`${mode === 'edit' ? 'Edit' : 'Add'} ${isLoan ? 'loan or lease' : 'account'}`}
       closeLabel="Close account form"
       initialFocusRef={mode === 'create' ? nameRef : undefined}
       onSubmit={() => void handleSubmit()}
@@ -124,14 +254,14 @@ export function AccountDrawer({
             </button>
           )}
           <button type="submit" disabled={submitting} className={`${btnPrimary} flex-1`}>
-            {mode === 'edit' ? 'Save account' : 'Create account'}
+            {isLoan ? 'Save loan' : mode === 'edit' ? 'Save account' : 'Create account'}
           </button>
         </>
       }
     >
       {errorMessage && <FieldError>{errorMessage}</FieldError>}
 
-      <Field label="Account name" error={errors.name}>
+      <Field label={isLoan ? 'Name' : 'Account name'} error={errors.name}>
         {(control) => (
           <input
             {...control}
@@ -143,12 +273,12 @@ export function AccountDrawer({
               setDraft({ ...draft, name: e.target.value });
               if (errors.name) setErrors({ ...errors, name: undefined });
             }}
-            placeholder="e.g. HNB Savings"
+            placeholder={isLoan ? 'e.g. Car lease' : 'e.g. HNB Savings'}
           />
         )}
       </Field>
 
-      <div className="space-y-1.5" role="group" aria-label="Account type">
+      {!isLoan && <div className="space-y-1.5" role="group" aria-label="Account type">
         <p className="text-[13px] font-semibold text-ink-secondary">Type</p>
         <div className="grid grid-cols-4 gap-2">
           {(['cash', 'bank', 'card', 'wallet'] as AccountType[]).map((type) => {
@@ -177,11 +307,37 @@ export function AccountDrawer({
             );
           })}
         </div>
-      </div>
+      </div>}
+
+      {isLoan && (
+        <Field
+          label={`${mode === 'edit' ? 'Owed when you added it' : 'What you still owe'} (${CURRENCIES[currency].code})`}
+          error={errors.openingBalance}
+          hint={
+            mode === 'edit'
+              ? undefined
+              : 'If the money is only coming now, enter 0. Then add a transfer from this loan to your account.'
+          }
+        >
+          {(control) => (
+            <AmountInput
+              control={control}
+              value={draft.openingBalanceInput}
+              currency={currency}
+              onChange={(openingBalanceInput) => {
+                setDraft({ ...draft, openingBalanceInput });
+                if (errors.openingBalance) setErrors({ ...errors, openingBalance: undefined });
+              }}
+            />
+          )}
+        </Field>
+      )}
+      {isLoan && loanFields}
+      {draft.type === 'card' && cardFields}
 
       {accountSupportsInstitution(draft.type) && (
         <ChipPicker
-          label={draft.type === 'wallet' ? 'Bank or company (optional)' : 'Bank (optional)'}
+          label={draft.type === 'wallet' || isLoan ? 'Bank or company (optional)' : 'Bank (optional)'}
           noun="bank"
           placeholder="e.g. HNB"
           hint="Banks then shows everything you have there together."
@@ -227,7 +383,7 @@ export function AccountDrawer({
         </p>
       </div>
 
-      <Field
+      {!isLoan && <Field
         label={`Opening balance (${CURRENCIES[currency].code})`}
         error={errors.openingBalance}
         hint="For money you owe on a card, put a minus in front, e.g. -12400."
@@ -243,7 +399,7 @@ export function AccountDrawer({
             }}
           />
         )}
-      </Field>
+      </Field>}
 
       <Field label="Note (optional)">
         {(control) => (
@@ -253,14 +409,14 @@ export function AccountDrawer({
             autoComplete="off"
             value={draft.note}
             onChange={(e) => setDraft({ ...draft, note: e.target.value })}
-            placeholder="e.g. Statement due on 18th"
+            placeholder={isLoan ? 'e.g. Agreement number' : 'e.g. For daily spending'}
           />
         )}
       </Field>
 
       {mode === 'edit' && linkedTransactionCount > 0 && (
         <p className="text-sm text-ink-muted bg-subtle p-3.5 rounded-2xl leading-relaxed">
-          This account has {linkedTransactionCount}{' '}
+          This {isLoan ? 'loan' : 'account'} has {linkedTransactionCount}{' '}
           {linkedTransactionCount === 1 ? 'linked entry' : 'linked entries'}, so it can’t be deleted.
           If you no longer use it, archive it from the Accounts page. Its entries stay.
         </p>

@@ -62,7 +62,9 @@ export interface InstitutionGroup {
   /** In use now. Archived accounts are left out, as they are everywhere else. */
   accounts: Account[];
   holdings: Holding[];
+  /** Without loans, which have their own total. */
   accountsMinor: number;
+  loansMinor: number;
   investmentsMinor: number;
   totalMinor: number;
 }
@@ -89,15 +91,18 @@ export function groupByInstitution(
   const groups = institutions.map((institution): InstitutionGroup => {
     const own = active.filter((a) => a.institutionId === institution.id);
     const held = holdings.filter((h) => h.investment.institutionId === institution.id);
-    const accountsMinor = own.reduce((sum, a) => sum + (balances[a.id] ?? 0), 0);
+    const totalOf = (list: Account[]) => list.reduce((sum, a) => sum + (balances[a.id] ?? 0), 0);
+    const accountsMinor = totalOf(own.filter((a) => a.type !== 'loan'));
+    const loansMinor = totalOf(own.filter((a) => a.type === 'loan'));
     const investmentsMinor = held.reduce((sum, h) => sum + h.valueMinor, 0);
     return {
       institution,
       accounts: own,
       holdings: held,
       accountsMinor,
+      loansMinor,
       investmentsMinor,
-      totalMinor: accountsMinor + investmentsMinor,
+      totalMinor: accountsMinor + loansMinor + investmentsMinor,
     };
   });
 
@@ -112,12 +117,18 @@ export function groupByInstitution(
 
 const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** "2 accounts · 1 deposit · 1 investment", or empty. */
-export function describeContents(accountCount: number, investments: Investment[]): string {
+/** "2 accounts · 1 loan · 1 deposit · 1 investment", or empty. */
+export function describeContents(
+  accounts: Array<Pick<Account, 'type'>>,
+  investments: Investment[],
+): string {
+  const loans = accounts.filter((a) => a.type === 'loan').length;
+  const accountCount = accounts.length - loans;
   const deposits = investments.filter((i) => i.kind === 'fixed_deposit').length;
   const others = investments.length - deposits;
   return [
     accountCount > 0 && counted(accountCount, 'account', 'accounts'),
+    loans > 0 && counted(loans, 'loan', 'loans'),
     deposits > 0 && counted(deposits, 'deposit', 'deposits'),
     others > 0 && counted(others, 'investment', 'investments'),
   ]

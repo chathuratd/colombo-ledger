@@ -184,7 +184,8 @@ export function PlanView({
 
   const todayIso = toLocalIsoDate();
   const accountMap = Object.fromEntries(accounts.map((a) => [a.id, a]));
-  const activeAccounts = accounts.filter((a) => !a.archived);
+  // Loan payments have their own dates, so bills and goals leave loans out.
+  const activeAccounts = accounts.filter((a) => !a.archived && a.type !== 'loan');
   const categoryMap = Object.fromEntries(categories.map((c) => [c.id, c]));
   const expenseCategories = categories.filter((c) => c.kind === 'expense');
 

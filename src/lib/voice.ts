@@ -33,11 +33,14 @@ import {
 } from './units';
 import {
   asksForTerms,
+  asksForMonths,
+  checkMonths,
   checkTerms,
   followDays,
   nameDeposit,
   NO_DETAILS,
   readAccount,
+  readMonths,
   readInstitution,
   readTerms,
   saysTerms,
@@ -134,6 +137,7 @@ export interface RawServerVoiceItem {
   interestRate?: unknown;
   interestTax?: unknown;
   interestPlan?: unknown;
+  installmentMonths?: unknown;
   termValue?: unknown;
   termUnit?: unknown;
   startDate?: unknown;
@@ -179,7 +183,10 @@ export function normalizeVoiceItems(
   holdings: Holding[] = [],
   institutions: Institution[] = [],
 ): VoiceDraftItem[] {
-  const accountIds = new Set(accounts.map((a) => a.id));
+  const allIds = new Set(accounts.map((a) => a.id));
+  /** A loan can only be one side of a transfer. */
+  const spending = accounts.filter((a) => a.type !== 'loan');
+  const spendingIds = new Set(spending.map((a) => a.id));
   const categoryMap = new Map(categories.map((c) => [c.id, c]));
   /** Deposits this note adds, so two of them get different names. */
   const newDeposits: string[] = [];
@@ -286,12 +293,13 @@ export function normalizeVoiceItems(
       if (amountInput || type === 'price') uncertainSet.delete('amount');
     }
 
+    const accountIds = type === 'transfer' ? allIds : spendingIds;
     let accountId = typeof raw.accountId === 'string' && accountIds.has(raw.accountId) ? raw.accountId : '';
     if (!isEntryDraft(type)) {
       uncertainSet.delete('account');
-    } else if (!accountId && accounts.length > 0) {
+    } else if (!accountId && spending.length > 0) {
       uncertainSet.add('account');
-      accountId = accounts[0].id;
+      accountId = (spending.find((a) => a.id !== raw.toAccountId) ?? spending[0]).id;
     } else if (!accountId) {
       uncertainSet.add('account');
     }
@@ -306,7 +314,7 @@ export function normalizeVoiceItems(
         toAccountId = raw.toAccountId;
       } else {
         uncertainSet.add('toAccount');
-        toAccountId = accounts.find((a) => a.id !== accountId)?.id ?? '';
+        toAccountId = spending.find((a) => a.id !== accountId)?.id ?? '';
       }
     }
 
@@ -337,6 +345,7 @@ export function normalizeVoiceItems(
       ...((type === 'buy' || type === 'opening') &&
         asksForTerms({ type, investmentKind }, holding?.investment) &&
         readTerms(raw, type, date, holding?.investment)),
+      ...(type === 'expense' && { monthsInput: readMonths(raw) }),
     };
     if (!details.rateInput && !details.maturityDate) uncertainSet.delete('terms');
 
@@ -535,6 +544,8 @@ export interface DraftApprovalCheck {
   priceE4?: number;
   /** For a new deposit, or the opening balance of one. */
   terms?: DepositTerms;
+  /** For something bought on a card in installments. */
+  months?: number;
   /** What approving would overwrite. */
   notice?: string;
   errors: Partial<
@@ -552,6 +563,7 @@ export interface DraftApprovalCheck {
       | 'start'
       | 'maturity'
       | 'accountName'
+      | 'months'
       | 'date',
       string
     >
@@ -666,7 +678,9 @@ export function validateVoiceDraftItem(
         : parsed.error;
   }
 
-  const accIds = new Set(accounts.map((a) => a.id));
+  const accIds = new Set(
+    accounts.filter((a) => a.type !== 'loan' || draft.type === 'transfer').map((a) => a.id),
+  );
   if (isEntryDraft(draft.type) && (!draft.accountId || !accIds.has(draft.accountId))) {
     errors.account = 'Choose an account.';
   }
@@ -696,8 +710,17 @@ export function validateVoiceDraftItem(
     errors.date = 'Choose today or an earlier day.';
   }
 
+  const { months, error: monthsError } = asksForMonths(
+    draft,
+    accounts.find((a) => a.id === draft.accountId),
+  )
+    ? checkMonths(draft.monthsInput)
+    : {};
+  if (monthsError) errors.months = monthsError;
+
   return {
     ...investing,
+    months,
     ready: Object.keys(errors).length === 0,
     amountMinor: parsed.ok ? parsed.minor : undefined,
     errors,

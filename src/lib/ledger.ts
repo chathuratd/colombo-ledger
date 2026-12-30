@@ -24,9 +24,12 @@ export interface MonthlySummary {
 }
 
 export interface NetWorthSummary {
+  /** Money less what is owed on cards. Loans are kept apart, because they are paid over years. */
   totalMinor: number;
   assetsMinor: number;
   liabilitiesMinor: number;
+  /** Below zero by what is still owed. */
+  loansMinor: number;
 }
 
 export interface LedgerDayGroup {
@@ -74,10 +77,13 @@ export function computeNetWorth(
 ): NetWorthSummary {
   let assetsMinor = 0;
   let liabilitiesMinor = 0;
+  let loansMinor = 0;
 
   for (const account of accounts) {
     const balance = balances[account.id] ?? 0;
-    if (balance >= 0) {
+    if (account.type === 'loan') {
+      loansMinor += balance;
+    } else if (balance >= 0) {
       assetsMinor += balance;
     } else {
       liabilitiesMinor += balance;
@@ -88,6 +94,7 @@ export function computeNetWorth(
     totalMinor: assetsMinor + liabilitiesMinor,
     assetsMinor,
     liabilitiesMinor,
+    loansMinor,
   };
 }
 
@@ -332,8 +339,9 @@ export function validateAccountDraft(
   }
 
   const input = draft.openingBalanceInput.trim() === '' ? '0' : draft.openingBalanceInput;
+  // What is owed on a loan is typed in without a minus.
   const parsed = parseMoneyToMinor(input, currency, {
-    allowNegative: true,
+    allowNegative: draft.type !== 'loan',
     allowZero: true,
   });
 

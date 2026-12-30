@@ -137,7 +137,7 @@ export function InvestmentSheet({
   const today = toLocalIsoDate();
   // One archived later still shows while it is the one chosen.
   const payoutAccounts = accounts.filter(
-    (a) => !a.archived || a.id === investment?.maturityAccountId,
+    (a) => (!a.archived && a.type !== 'loan') || a.id === investment?.maturityAccountId,
   );
   const [initial] = useState(() => ({
     name: investment?.name ?? '',

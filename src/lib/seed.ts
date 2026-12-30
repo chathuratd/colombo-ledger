@@ -3,6 +3,7 @@ import type {
   Account,
   Budget,
   Category,
+  InstallmentPlan,
   Institution,
   Investment,
   InvestmentValue,
@@ -12,6 +13,7 @@ import type {
   Transaction,
 } from '../types';
 import { monthEndIso, shiftIsoDate, shiftMonthKey, toLocalIsoDate } from './dates';
+import { addMonths, nextOnDay } from './credit';
 import { dueDayOf } from './planning';
 
 export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData {
@@ -71,9 +73,12 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
       type: 'card',
       color: 'clay',
       openingBalanceMinor: -1240000, // -LKR 12,400.00
-      note: 'Statement due 18th',
       archived: false,
       institutionId: 'inst-commercial',
+      creditLimitMinor: 25000000, // LKR 250,000
+      statementDay: 18,
+      dueDay: 5,
+      reminderDaysBefore: 3,
       createdAt: now,
       updatedAt: now,
     },
@@ -85,6 +90,23 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
       openingBalanceMinor: 3200000, // LKR 32,000.00
       note: 'Quick QR & bills',
       archived: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'acc-lease',
+      name: 'Car lease',
+      type: 'loan',
+      color: 'plum',
+      openingBalanceMinor: -96000000, // LKR 960,000 still to pay
+      archived: false,
+      institutionId: 'inst-commercial',
+      paymentMinor: 3400000, // LKR 34,000 a month
+      interestRateBps: 1450,
+      dueDay: 25,
+      nextDueDate: nextOnDay(25, todayIso),
+      finalDueDate: addMonths(nextOnDay(25, todayIso), 33),
+      reminderDaysBefore: 3,
       createdAt: now,
       updatedAt: now,
     },
@@ -384,7 +406,61 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
       createdAt: `${twoMonthsAgo}-22T14:20:00.000Z`,
       updatedAt: `${twoMonthsAgo}-22T14:20:00.000Z`,
     },
+    {
+      id: 'tx-seed-laptop',
+      type: 'expense',
+      amountMinor: 9600000,
+      accountId: 'acc-card',
+      categoryId: 'cat-shopping',
+      date: `${twoMonthsAgo}-08`,
+      note: 'Laptop',
+      source: 'manual',
+      createdAt: `${twoMonthsAgo}-08T09:00:00.000Z`,
+      updatedAt: `${twoMonthsAgo}-08T09:00:00.000Z`,
+    },
+    {
+      id: 'tx-seed-card1',
+      type: 'transfer',
+      amountMinor: 3560000,
+      accountId: 'acc-sampath',
+      toAccountId: 'acc-card',
+      date: `${prevMonth}-04`,
+      note: 'Commercial Card payment',
+      source: 'manual',
+      createdAt: `${prevMonth}-04T09:00:00.000Z`,
+      updatedAt: `${prevMonth}-04T09:00:00.000Z`,
+    },
+  ];  // Last month's statement is paid once its day in this month has come.
+  if (todayIso >= `${currentMonth}-04`) {
+    transactions.push({
+      id: 'tx-seed-card2',
+      type: 'transfer',
+      amountMinor: 3820000,
+      accountId: 'acc-sampath',
+      toAccountId: 'acc-card',
+      date: `${currentMonth}-04`,
+      note: 'Commercial Card payment',
+      source: 'manual',
+      createdAt: `${currentMonth}-04T09:00:00.000Z`,
+      updatedAt: `${currentMonth}-04T09:00:00.000Z`,
+    });
+  }
+
+  const installmentPlans: InstallmentPlan[] = [
+    {
+      id: 'plan-laptop',
+      accountId: 'acc-card',
+      transactionId: 'tx-seed-laptop',
+      name: 'Laptop',
+      amountMinor: 9600000,
+      totalMinor: 9600000,
+      months: 12,
+      firstDate: `${twoMonthsAgo}-18`,
+      createdAt: now,
+      updatedAt: now,
+    },
   ];
+
 
   // Current month category budgets (Bills & Utilities intentionally near-limit at 90%)
   const budgets: Budget[] = [
@@ -566,5 +642,6 @@ export function createSeedData(todayIso: string = toLocalIsoDate()): LedgerData 
     people,
     investments,
     investmentValues,
+    installmentPlans,
   };
 }

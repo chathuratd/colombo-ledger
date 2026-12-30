@@ -35,6 +35,7 @@
   --chart-out: #d9672b;
   --chart-accounts: #3b72b8;
   --chart-investments: #a37a12;
+  --chart-loans: #a8487f;
   /* Account strips and icons. Checked for contrast and colour blindness, in this order. */
   --account-blue: #3b72b8;
   --account-ochre: #a37a12;
@@ -80,6 +81,7 @@
   --chart-out: #d97a3a;
   --chart-accounts: #5b93d8;
   --chart-investments: #b8902c;
+  --chart-loans: #cc6f9f;
   --account-blue: #5b93d8;
   --account-ochre: #b8902c;
   --account-violet: #9680dc;

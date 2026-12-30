@@ -2,6 +2,7 @@ import {
   ACCOUNT_TYPE_LABELS,
   type AccountType,
   type FdTermUnit,
+  type Account,
   type Institution,
   type Investment,
 } from '../types';
@@ -17,10 +18,11 @@ import {
   termStart,
   type Term,
 } from './fixedDeposits';
+import { MAX_MONTHS, MIN_MONTHS } from './credit';
 import { matchInstitution } from './institutions';
 import type { RawServerVoiceItem, VoiceDraftItem } from './voice';
 
-/** What a voice note can say about a bank, a fixed deposit's terms, or a new account. */
+/** What a voice note can say about a bank, a fixed deposit's terms, installments, or a new account. */
 export interface VoiceDetails {
   /** The bank or company an investment or a new account is with. A new name is added on approval. */
   institutionName: string;
@@ -34,6 +36,8 @@ export interface VoiceDetails {
   maturityDate: string;
   /** One of INTEREST_PLANS, or empty when nothing was said. */
   planId: string;
+  /** For something bought on a card: how many months it is paid over. */
+  monthsInput: string;
   /** The term as said, so the last day follows when the first one changes. */
   term?: Term;
 }
@@ -47,6 +51,7 @@ export const NO_DETAILS: VoiceDetails = {
   startDate: '',
   maturityDate: '',
   planId: '',
+  monthsInput: '',
 };
 
 export type DepositTerms = Pick<
@@ -102,7 +107,7 @@ export function readTerms(
   type: 'buy' | 'opening',
   dateIso: string,
   existing: Investment | undefined,
-): Omit<VoiceDetails, 'institutionName' | 'accountName' | 'accountType'> {
+): Omit<VoiceDetails, 'institutionName' | 'accountName' | 'accountType' | 'monthsInput'> {
   const known = (bps: number | undefined) => (bps === undefined ? '' : bpsToInputString(bps));
   const term = readTerm(raw);
   const saidEnd = day(raw.maturityDate);
@@ -133,10 +138,33 @@ export function readAccount(raw: RawServerVoiceItem, bank: string): Pick<VoiceDe
   return {
     accountName: text(raw.newAccountName) || bank,
     accountType:
-      typeof raw.newAccountType === 'string' && Object.hasOwn(ACCOUNT_TYPE_LABELS, raw.newAccountType)
+      typeof raw.newAccountType === 'string' &&
+      raw.newAccountType !== 'loan' &&
+      Object.hasOwn(ACCOUNT_TYPE_LABELS, raw.newAccountType)
         ? (raw.newAccountType as AccountType)
         : 'bank',
   };
+}
+
+/** Only what is bought on a card can be paid in installments. */
+export const asksForMonths = (
+  draft: Pick<VoiceDraftItem, 'type'>,
+  account: Pick<Account, 'type'> | undefined,
+): boolean => draft.type === 'expense' && account?.type === 'card';
+
+export const readMonths = ({ installmentMonths: months }: RawServerVoiceItem): string =>
+  typeof months === 'number' && Number.isInteger(months) && months >= MIN_MONTHS && months <= MAX_MONTHS
+    ? String(months)
+    : '';
+
+/** Blank when it is paid at once. */
+export function checkMonths(input: string): { months?: number; error?: string } {
+  const typed = input.trim();
+  if (!typed) return {};
+  const months = /^\d{1,3}$/.test(typed) ? Number(typed) : 0;
+  return months >= MIN_MONTHS && months <= MAX_MONTHS
+    ? { months }
+    : { error: `Enter ${MIN_MONTHS} to ${MAX_MONTHS} months, or leave it blank.` };
 }
 
 /** Keeps a deposit's days in step while the draft is edited. */

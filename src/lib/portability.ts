@@ -1,5 +1,6 @@
 import { accountColorOf } from './accountColors';
 import {
+  ACCOUNT_TYPE_LABELS,
   CURRENCIES,
   FD_INTEREST_METHODS,
   FD_INTEREST_PAYOUTS,
@@ -13,6 +14,7 @@ import {
   type Category,
   type CategoryKind,
   type CurrencyCode,
+  type InstallmentPlan,
   type Institution,
   type Investment,
   type InvestmentValue,
@@ -330,7 +332,7 @@ export function parseTransactionsCsv(
     const accountNameInput = cell(accountCol);
     const matchedAccount = accountNameInput
       ? accountByName.get(accountNameInput.toLowerCase())
-      : accounts[0];
+      : accounts.find((a) => a.type !== 'loan');
     if (!matchedAccount) {
       errors.push({
         rowNumber,
@@ -424,7 +426,7 @@ export function parseTransactionsCsv(
 
 export interface FullLedgerBackup {
   app: 'colombo-ledger';
-  version: 7;
+  version: 8;
   exportedAt: string;
   data: {
     institutions: Institution[];
@@ -437,6 +439,7 @@ export interface FullLedgerBackup {
     people: Person[];
     investments: Investment[];
     investmentValues: InvestmentValue[];
+    installmentPlans: InstallmentPlan[];
     settings: AppSettings;
   };
 }
@@ -444,7 +447,7 @@ export interface FullLedgerBackup {
 export function serializeBackupJson(data: FullLedgerBackup['data']): string {
   const payload: FullLedgerBackup = {
     app: 'colombo-ledger',
-    version: 7,
+    version: 8,
     exportedAt: new Date().toISOString(),
     data,
   };
@@ -461,6 +464,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && Number.isFinite(value);
+}
+
+/** A detail that may be missing, or a whole number the database accepts. */
+function isWithin(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): boolean {
+  return value === undefined || (isInteger(value) && value >= min && value <= max);
 }
 
 function isString(value: unknown): value is string {
@@ -494,6 +502,7 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
   const institutions = Array.isArray(data.institutions) ? data.institutions : [];
   // Version 6 backups are from before prices were kept over time.
   const investmentValues = Array.isArray(data.investmentValues) ? data.investmentValues : [];
+  const installmentPlans = Array.isArray(data.installmentPlans) ? data.installmentPlans : [];
   const settings = data.settings;
 
   if (!Array.isArray(accounts) || !Array.isArray(categories) || !Array.isArray(transactions)) {
@@ -505,8 +514,15 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
       !isRecord(acc) ||
       !isString(acc.id) ||
       !isString(acc.name) ||
-      !['cash', 'bank', 'card', 'wallet'].includes(String(acc.type)) ||
-      !isInteger(acc.openingBalanceMinor)
+      !Object.hasOwn(ACCOUNT_TYPE_LABELS, String(acc.type)) ||
+      !isInteger(acc.openingBalanceMinor) ||
+      !isWithin(acc.creditLimitMinor, 1) ||
+      !isWithin(acc.statementDay, 1, 31) ||
+      !isWithin(acc.dueDay, 1, 31) ||
+      !isWithin(acc.statementMinor, 0) ||
+      !isWithin(acc.paymentMinor, 1) ||
+      !isWithin(acc.interestRateBps, 1, 10_000) ||
+      !isWithin(acc.reminderDaysBefore, 0, 60)
     ) {
       return { ok: false, error: 'Backup contains an invalid account record.' };
     }
@@ -637,6 +653,26 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
     }
   }
 
+  for (const p of installmentPlans) {
+    if (
+      !isRecord(p) ||
+      !isString(p.id) ||
+      !isString(p.accountId) ||
+      !isString(p.name) ||
+      !p.name.trim() ||
+      !isString(p.firstDate) ||
+      !isInteger(p.amountMinor) ||
+      p.amountMinor < 1 ||
+      !isInteger(p.totalMinor) ||
+      p.totalMinor < p.amountMinor ||
+      !isInteger(p.months) ||
+      p.months < 2 ||
+      p.months > 120
+    ) {
+      return { ok: false, error: 'Backup contains invalid installments.' };
+    }
+  }
+
   for (const r of recurring) {
     if (
       !isRecord(r) ||
@@ -676,7 +712,7 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
     ok: true,
     backup: {
       app: 'colombo-ledger',
-      version: 7,
+      version: 8,
       exportedAt: isString(raw.exportedAt) ? raw.exportedAt : new Date().toISOString(),
       data: {
         // Version 5 backups say which of two lists each one was in. There is one list now.
@@ -701,6 +737,7 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
         people: people as Person[],
         investments: investments as Investment[],
         investmentValues: investmentValues as InvestmentValue[],
+        installmentPlans: installmentPlans as InstallmentPlan[],
         settings: {
           id: 'app',
           currency: settings.currency as CurrencyCode,

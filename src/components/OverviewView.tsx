@@ -32,16 +32,20 @@ import type { Holding, Portfolio } from '../lib/investments';
 import { formatMinor } from '../lib/money';
 import type { PlanTab } from '../lib/navigation';
 import type { OwedSummary } from '../lib/owed';
-import { computeBudgetProgress, computeSafeToSpend, getDueRecurringRules } from '../lib/planning';
+import { computeBudgetProgress, getDueRecurringRules } from '../lib/planning';
+import { computeSafeToSpend } from '../lib/safeToSpend';
+import { creditDue, type Credit } from '../lib/credit';
 import { AccountBadge } from './AccountIcon';
 import { BanksCard } from './BanksCard';
 import { DayGroupList } from './DayGroupList';
+import { CreditDueCard } from './CreditDueCard';
+import { creditSummary } from './CreditDetailsSheet';
 import { DepositsDueCard } from './DepositsDueCard';
 import { EmptyState } from './FeedbackStates';
 import { GainText, InvestmentBadge } from './InvestmentParts';
 import { OwedAmount } from './OwedView';
 import { SafeToSpendSheet } from './SafeToSpendSheet';
-import { btnPrimary, btnSecondary, btnSoft, card, MonthSwitcher, ProgressBar } from './ui';
+import { btnPrimary, btnSecondary, btnSoft, card, cardLink, MonthSwitcher, ProgressBar } from './ui';
 
 const RECENT_LIMIT = 8;
 
@@ -53,8 +57,33 @@ const QUICK_ENTRIES: Array<{ type: TransactionType; label: string; icon: typeof 
   { type: 'buy', label: 'Invest', icon: Sprout },
 ];
 
-const cardLink =
-  'min-h-12 px-3 -mr-2 rounded-full text-[13px] font-semibold text-accent hover:bg-accent-soft transition-colors whitespace-nowrap';
+/** A line at the bottom of the balance panel that opens something. */
+const heroRow =
+  'w-full min-h-14 pt-2 border-t border-hero-ink/15 flex items-center gap-3 text-left';
+
+function HeroFigures({
+  items,
+  currency,
+}: {
+  items: Array<{ label: string; minor: number }>;
+  currency: CurrencyCode;
+}) {
+  return (
+    <>
+      <span className="min-w-0 flex-1 flex flex-wrap gap-x-6 gap-y-1">
+        {items.map((item) => (
+          <span key={item.label} className="min-w-0">
+            <span className="block text-[13px] text-hero-muted">{item.label}</span>
+            <span className="block text-[17px] font-semibold tabular-nums break-words">
+              {formatMinor(item.minor, currency, { hideCurrency: true })}
+            </span>
+          </span>
+        ))}
+      </span>
+      <ChevronRight className="w-4 h-4 shrink-0 -mr-1.5" aria-hidden="true" />
+    </>
+  );
+}
 
 export function OverviewView({
   accounts,
@@ -77,7 +106,9 @@ export function OverviewView({
   onRepeatTransaction,
   onDeleteTransaction,
   onViewAllTransactions,
-  onFilterByAccount,
+  credit,
+  onOpenAccount,
+  onPayCredit,
   onOpenPerson,
   onOpenInvestments,
   onOpenInvestment,
@@ -108,7 +139,10 @@ export function OverviewView({
   onRepeatTransaction: (tx: Transaction) => void;
   onDeleteTransaction: (tx: Transaction) => void;
   onViewAllTransactions: () => void;
-  onFilterByAccount: (accountId: string) => void;
+  credit: Credit;
+  onOpenAccount: (account: Account) => void;
+  /** Pays a card or a loan. */
+  onPayCredit: (account: Account) => void;
   onOpenPerson: (person: Person) => void;
   onOpenInvestments: () => void;
   onOpenInvestment: (holding: Holding) => void;
@@ -122,6 +156,9 @@ export function OverviewView({
 }) {
   const [safeOpen, setSafeOpen] = useState(false);
   const activeAccounts = accounts.filter((a) => !a.archived);
+  /** The ones in the net balance. */
+  const ownAccounts = activeAccounts.filter((a) => a.type !== 'loan');
+  const hasLoans = accounts.some((a) => a.type === 'loan' && (!a.archived || balances[a.id]));
   const personMap = Object.fromEntries(people.map((p) => [p.id, p]));
   const investmentMap = Object.fromEntries(investments.map((i) => [i.id, i]));
   const accountMap = Object.fromEntries(accounts.map((a) => [a.id, a]));
@@ -132,12 +169,14 @@ export function OverviewView({
   const budgetRows = computeBudgetProgress(budgets, transactions, categories, selectedMonth);
   const dueReminders = getDueRecurringRules(recurring);
   const dueDeposits = depositsDue(portfolio.open);
+  const dueCredit = creditDue(credit);
   const safe = computeSafeToSpend(
     netWorth.totalMinor,
     recurring,
     transactions,
     goals,
     toLocalIsoDate(),
+    credit,
   );
   const spentOfIncome =
     monthly.incomeMinor > 0
@@ -150,8 +189,16 @@ export function OverviewView({
       .slice(0, RECENT_LIMIT),
   );
 
-  const dueCards = (dueReminders.length > 0 || dueDeposits.length > 0) && (
+  const dueCards = (dueReminders.length > 0 || dueDeposits.length > 0 || dueCredit.length > 0) && (
     <div className="space-y-4">
+      <CreditDueCard
+        due={dueCredit}
+        currency={currency}
+        canPay={ownAccounts.some((a) => a.type !== 'card')}
+        onViewAll={onManageAccounts}
+        onOpen={onOpenAccount}
+        onPay={onPayCredit}
+      />
       {dueReminders.length > 0 && (
         <section aria-label="Upcoming bills" className={`${card} border-warning/40 p-4 sm:p-5`}>
           <div className="flex items-center justify-between gap-2 -mt-2">
@@ -195,7 +242,7 @@ export function OverviewView({
       <DepositsDueCard
         due={dueDeposits}
         currency={currency}
-        canConfirm={activeAccounts.length > 0}
+        canConfirm={ownAccounts.length > 0}
         limit={2}
         onViewAll={onOpenInvestments}
         onOpen={onOpenInvestment}
@@ -232,7 +279,7 @@ export function OverviewView({
                 onClick={onManageAccounts}
                 className="min-h-12 pl-3 -mr-2 inline-flex items-center gap-0.5 text-sm font-semibold text-hero-ink whitespace-nowrap rounded-full"
               >
-                {activeAccounts.length} {activeAccounts.length === 1 ? 'account' : 'accounts'}
+                {ownAccounts.length} {ownAccounts.length === 1 ? 'account' : 'accounts'}
                 <ChevronRight className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
@@ -263,7 +310,7 @@ export function OverviewView({
                 type="button"
                 onClick={() => setSafeOpen(true)}
                 aria-haspopup="dialog"
-                className="mt-4 w-full min-h-14 pt-2 border-t border-hero-ink/15 flex items-center gap-3 text-left"
+                className={`mt-4 ${heroRow}`}
               >
                 <span className="min-w-0 flex-1">
                   <span className="text-[13px] text-hero-muted inline-flex items-center gap-1.5">
@@ -280,32 +327,43 @@ export function OverviewView({
                 <ChevronRight className="w-4 h-4 shrink-0 -mr-1.5" aria-hidden="true" />
               </button>
             )}
+            {hasLoans && investments.length === 0 && (
+              <button type="button" onClick={onManageAccounts} className={`mt-2 ${heroRow}`}>
+                <HeroFigures
+                  currency={currency}
+                  items={[
+                    { label: 'Loans', minor: netWorth.loansMinor },
+                    { label: 'Total worth', minor: netWorth.totalMinor + netWorth.loansMinor },
+                  ]}
+                />
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenInvestments}
-              className={`${activeAccounts.length > 0 ? 'mt-2' : 'mt-4'} -mb-2 w-full min-h-14 pt-2 border-t border-hero-ink/15 flex items-center gap-3 text-left`}
+              className={`${activeAccounts.length > 0 ? 'mt-2' : 'mt-4'} -mb-2 ${heroRow}`}
             >
               {investments.length > 0 ? (
-                <span className="min-w-0 flex-1 flex flex-wrap gap-x-6 gap-y-1">
-                  {[
-                    { label: 'Investments', value: portfolio.valueMinor },
-                    { label: 'Total with balance', value: netWorth.totalMinor + portfolio.valueMinor },
-                  ].map((item) => (
-                    <span key={item.label} className="min-w-0">
-                      <span className="block text-[13px] text-hero-muted">{item.label}</span>
-                      <span className="block text-[17px] font-semibold tabular-nums break-words">
-                        {formatMinor(item.value, currency, { hideCurrency: true })}
-                      </span>
-                    </span>
-                  ))}
-                </span>
+                <HeroFigures
+                  currency={currency}
+                  items={[
+                    { label: 'Investments', minor: portfolio.valueMinor },
+                    ...(hasLoans ? [{ label: 'Loans', minor: netWorth.loansMinor }] : []),
+                    {
+                      label: hasLoans ? 'Total worth' : 'Total with balance',
+                      minor: netWorth.totalMinor + netWorth.loansMinor + portfolio.valueMinor,
+                    },
+                  ]}
+                />
               ) : (
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[13px] text-hero-muted">Investments</span>
-                  <span className="block text-[15px] font-semibold">Add what you hold</span>
-                </span>
+                <>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] text-hero-muted">Investments</span>
+                    <span className="block text-[15px] font-semibold">Add what you hold</span>
+                  </span>
+                  <ChevronRight className="w-4 h-4 shrink-0 -mr-1.5" aria-hidden="true" />
+                </>
               )}
-              <ChevronRight className="w-4 h-4 shrink-0 -mr-1.5" aria-hidden="true" />
             </button>
           </section>
 
@@ -464,12 +522,15 @@ export function OverviewView({
               <ul className="pb-1.5">
                 {activeAccounts.map((account) => {
                   const balance = balances[account.id] ?? 0;
+                  const card = credit.cards[account.id];
+                  const loan = credit.loans[account.id];
+                  const [note] = creditSummary({ card, loan }, currency);
                   return (
                     <li key={account.id}>
                       <button
                         type="button"
-                        onClick={() => onFilterByAccount(account.id)}
-                        aria-label={`${account.name}, ${formatMinor(balance, currency)}. View history`}
+                        onClick={() => onOpenAccount(account)}
+                        aria-label={`${account.name}, ${formatMinor(balance, currency)}.${note ? ` ${note}.` : ''} ${card || loan ? 'See details' : 'View history'}`}
                         className="w-full min-h-14 px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-subtle/60 active:bg-subtle transition-colors"
                       >
                         <AccountBadge account={account} className="size-9" />
@@ -478,7 +539,7 @@ export function OverviewView({
                             {account.name}
                           </span>
                           <span className="block text-[13px] text-ink-muted">
-                            {ACCOUNT_TYPE_LABELS[account.type]}
+                            {note ?? ACCOUNT_TYPE_LABELS[account.type]}
                           </span>
                         </span>
                         <span

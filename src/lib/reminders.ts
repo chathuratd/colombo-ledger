@@ -1,5 +1,14 @@
-import type { Budget, Category, Investment, RecurringRule, Transaction } from '../types.ts';
+import type {
+  Account,
+  Budget,
+  Category,
+  InstallmentPlan,
+  Investment,
+  RecurringRule,
+  Transaction,
+} from '../types.ts';
 import { DEFAULT_CURRENCY } from '../types.ts';
+import { computeCredit, creditDates } from './credit.ts';
 import { shiftIsoDate, toLocalIsoDate } from './dates.ts';
 import { depositsDue, maturityText } from './fixedDeposits.ts';
 import { computePortfolio } from './investments.ts';
@@ -11,11 +20,14 @@ export interface ReminderData {
   investments: Investment[];
   budgets: Budget[];
   categories: Category[];
-  /** This month's spending, and every entry of the fixed deposits. */
+  /** Cards and loans with a date to pay by. Others may be in it too. */
+  accounts: Account[];
+  installmentPlans: InstallmentPlan[];
+  /** This month's spending, and every entry of the fixed deposits and those cards. */
   transactions: Transaction[];
 }
 
-export type ReminderKind = 'bills' | 'deposits' | 'budgetsNear' | 'budgetsOver';
+export type ReminderKind = 'bills' | 'cards' | 'deposits' | 'budgetsNear' | 'budgetsOver';
 export type SendAt = 'morning' | 'evening';
 
 /** What someone wants to be reminded of, and when. The same on all of their devices. */
@@ -23,6 +35,7 @@ export type ReminderChoices = Record<ReminderKind, boolean> & { sendAt: SendAt }
 
 export const USUAL_CHOICES: ReminderChoices = {
   bills: true,
+  cards: true,
   deposits: true,
   budgetsNear: true,
   budgetsOver: true,
@@ -34,6 +47,8 @@ export const SEND_HOUR_UTC: Record<SendAt, number> = { morning: 2, evening: 14 }
 
 export interface ReminderChoicesRow {
   bills: boolean;
+  /** Missing until the tenth SQL file has been run. */
+  cards?: boolean;
   deposits: boolean;
   budgets_near: boolean;
   budgets_over: boolean;
@@ -46,6 +61,7 @@ export const reminderChoicesRow = {
     row
       ? {
           bills: row.bills,
+          cards: row.cards ?? true,
           deposits: row.deposits,
           budgetsNear: row.budgets_near,
           budgetsOver: row.budgets_over,
@@ -54,6 +70,7 @@ export const reminderChoicesRow = {
       : USUAL_CHOICES,
   to: (choices: ReminderChoices): ReminderChoicesRow => ({
     bills: choices.bills,
+    cards: choices.cards,
     deposits: choices.deposits,
     budgets_near: choices.budgetsNear,
     budgets_over: choices.budgetsOver,
@@ -65,13 +82,13 @@ export interface Reminder {
   /** Stays the same for as long as there is nothing new to say, so it is only sent once. */
   key: string;
   kind: ReminderKind;
-  /** The bill, deposit or budget it is about, for as long as that is waiting on the same date. */
+  /** The bill, card, deposit or budget it is about, for as long as that is waiting on the same date. */
   subject: string;
   name: string;
   /** What is happening, for a list. Followed by the due date, if it has one. */
   about: string;
   dueDate?: string;
-  /** Said once a bill is late, so it isn't expected to be sent. */
+  /** Said once a payment is late, so it isn't expected to be sent. */
   isLate: boolean;
   text: string;
   hint: string;
@@ -113,6 +130,27 @@ export function findReminders(
     hint: 'Record it once it’s done.',
     url: '#/plan/bills',
   }));
+
+  const cards = creditDates(
+    computeCredit(data.accounts, data.transactions, data.installmentPlans, todayIso),
+  )
+    .filter((due) => due.remindFrom <= todayIso)
+    .map(({ account, dueDate, daysUntilDue }): Reminder => {
+      const subject = `card:${account.id}:${dueDate}`;
+      const status = daysUntilDue < 0 ? 'overdue' : daysUntilDue === 0 ? 'due_today' : 'upcoming';
+      return {
+        key: `${subject}:${status}`,
+        kind: 'cards',
+        subject,
+        name: account.name,
+        about: 'due',
+        dueDate,
+        isLate: daysUntilDue < 0,
+        text: `${account.name} payment ${dueText(daysUntilDue)}`,
+        hint: 'Choose Pay on Home once it’s done.',
+        url: HOME,
+      };
+    });
 
   const holdings = computePortfolio(
     data.investments,
@@ -159,7 +197,7 @@ export function findReminders(
       };
     });
 
-  return [...bills, ...deposits, ...budgets].filter((reminder) => choices[reminder.kind]);
+  return [...bills, ...cards, ...deposits, ...budgets].filter((reminder) => choices[reminder.kind]);
 }
 
 /* ---------- Coming up ---------- */
@@ -183,7 +221,7 @@ export interface ComingReminder {
 
 /**
  * What the daily checks of the next weeks will send if nothing changes in the ledger, once for each
- * bill, deposit and budget. It goes through the days with the same rules as the check itself.
+ * bill, card, deposit and budget. It goes through the days with the same rules as the check itself.
  */
 export function comingReminders(
   data: ReminderData,
@@ -194,13 +232,18 @@ export function comingReminders(
   const todayIso = toLocalIsoDate(now);
   const deposits = new Set(data.investments.filter((i) => i.kind === 'fixed_deposit').map((i) => i.id));
   const monthStart = `${todayIso.slice(0, 7)}-01`;
+  const accounts = data.accounts.filter((a) => !a.archived && (a.statementDay || a.nextDueDate));
+  const cards = new Set(accounts.filter((a) => a.statementDay).map((a) => a.id));
   // Only what the check reads, so a long history isn't gone through for every day.
   const needed: ReminderData = {
     ...data,
+    accounts,
     investments: data.investments.filter((i) => deposits.has(i.id)),
     transactions: data.transactions.filter(
       (tx) =>
         (tx.type === 'expense' && tx.date >= monthStart) ||
+        cards.has(tx.accountId) ||
+        cards.has(tx.toAccountId ?? '') ||
         (tx.investmentId !== undefined && deposits.has(tx.investmentId)),
     ),
   };

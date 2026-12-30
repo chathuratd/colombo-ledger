@@ -17,6 +17,7 @@ import {
   type InstitutionOverview,
 } from '../lib/institutions';
 import { countTransactionsForAccount } from '../lib/ledger';
+import type { Credit } from '../lib/credit';
 import { formatMinor } from '../lib/money';
 import { AccountBadge } from './AccountIcon';
 import { AccountRow } from './AccountRow';
@@ -44,7 +45,7 @@ export interface AccountHandlers {
   onEditAccount: (account: Account) => void;
   onCorrectBalance: (account: Account) => void;
   onArchiveAccount: (account: Account) => void;
-  onViewLedger: (accountId: string) => void;
+  onOpenAccount: (account: Account) => void;
 }
 
 /** An account or investment that isn't at a bank or company yet. */
@@ -64,6 +65,7 @@ export function InstitutionsView({
   transactions,
   balances,
   laterBalances,
+  credit,
   currency,
   canTrade,
   errorMessage,
@@ -89,6 +91,7 @@ export function InstitutionsView({
   balances: Record<string, number>;
   /** With the entries dated after today counted too. */
   laterBalances: Record<string, number>;
+  credit: Credit;
   currency: CurrencyCode;
   canTrade: boolean;
   errorMessage: string;
@@ -135,6 +138,7 @@ export function InstitutionsView({
           transactions={transactions}
           balances={balances}
           laterBalances={laterBalances}
+          credit={credit}
           currency={currency}
           canTrade={canTrade}
           onRename={() => openSheet({ kind: 'name', institution: group.institution })}
@@ -205,7 +209,7 @@ export function InstitutionsView({
                           </span>
                         </span>
                         <span className="block text-[13px] text-ink-muted leading-snug mt-0.5">
-                          {describeContents(own.length, holdings.map((h) => h.investment)) || 'Nothing here yet'}
+                          {describeContents(own, holdings.map((h) => h.investment)) || 'Nothing here yet'}
                         </span>
                       </span>
                       <ChevronRight className="w-4 h-4 shrink-0 text-ink-muted" aria-hidden="true" />
@@ -344,6 +348,7 @@ function BankPage({
   transactions,
   balances,
   laterBalances,
+  credit,
   currency,
   canTrade,
   onRename,
@@ -357,6 +362,7 @@ function BankPage({
   transactions: Transaction[];
   balances: Record<string, number>;
   laterBalances: Record<string, number>;
+  credit: Credit;
   currency: CurrencyCode;
   canTrade: boolean;
   onRename: () => void;
@@ -366,9 +372,11 @@ function BankPage({
   accountHandlers: AccountHandlers;
   investmentHandlers: InvestmentHandlers;
 }) {
-  const { institution, accounts, holdings, accountsMinor, investmentsMinor, totalMinor } = group;
+  const { institution, accounts, holdings, accountsMinor, loansMinor, investmentsMinor, totalMinor } = group;
+  const hasLoans = accounts.some((a) => a.type === 'loan');
   const parts = [
-    { label: 'Accounts', minor: accountsMinor, show: accounts.length > 0 },
+    { label: 'Accounts', minor: accountsMinor, show: accounts.some((a) => a.type !== 'loan') },
+    { label: 'Loans', minor: loansMinor, show: hasLoans },
     { label: 'Investments', minor: investmentsMinor, show: holdings.length > 0 },
   ].filter((part) => part.show);
 
@@ -412,7 +420,7 @@ function BankPage({
       <section aria-labelledby="bank-accounts-heading">
         <SectionBar
           id="bank-accounts-heading"
-          title="Accounts"
+          title={hasLoans ? 'Accounts and loans' : 'Accounts'}
           action={
             <button type="button" onClick={onAddAccount} className={btnSoft}>
               <Plus className="w-4 h-4" aria-hidden="true" />
@@ -431,8 +439,10 @@ function BankPage({
                 balanceMinor={balances[account.id] ?? 0}
                 laterMinor={laterBalances[account.id] ?? balances[account.id] ?? 0}
                 entryCount={countTransactionsForAccount(transactions, account.id)}
+                card={credit.cards[account.id]}
+                loan={credit.loans[account.id]}
                 currency={currency}
-                onOpen={() => accountHandlers.onViewLedger(account.id)}
+                onOpen={() => accountHandlers.onOpenAccount(account)}
                 actions={[
                   { label: 'Correct balance', icon: Scale, onSelect: () => accountHandlers.onCorrectBalance(account) },
                   { label: 'Edit', icon: Pencil, onSelect: () => accountHandlers.onEditAccount(account) },

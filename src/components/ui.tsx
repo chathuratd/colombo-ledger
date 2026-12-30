@@ -16,6 +16,9 @@ export const iconBtn =
   'size-12 shrink-0 inline-flex items-center justify-center rounded-full text-ink-muted hover:text-ink hover:bg-subtle active:bg-hover transition-colors';
 
 export const card = 'bg-sheet border border-rule rounded-2xl';
+/** "View all" at the top right of a card on Home. */
+export const cardLink =
+  'min-h-12 px-3 -mr-2 rounded-full text-[13px] font-semibold text-accent hover:bg-accent-soft transition-colors whitespace-nowrap';
 export const pageClass =
   'mx-auto w-full px-4 sm:px-6 lg:px-10 pt-4 pb-6 md:pt-8 lg:pt-10 space-y-5 md:space-y-7';
 
@@ -258,22 +261,27 @@ export function Field({
         }`,
       })}
       {error && <FieldError id={errorId}>{error}</FieldError>}
-      {warning && (
-        <p
-          id={warningId}
-          role="status"
-          className="flex items-start gap-1.5 text-[13px] font-medium text-expense leading-snug"
-        >
-          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-          <span className="min-w-0 break-words">{warning}</span>
-        </p>
-      )}
+      {warning && <FieldWarning id={warningId}>{warning}</FieldWarning>}
       {hint && (
         <p id={hintId} className="text-[13px] text-ink-muted leading-snug">
           {hint}
         </p>
       )}
     </div>
+  );
+}
+
+/** Something to check. It never stops anyone from saving. */
+export function FieldWarning({ id, children }: { id?: string; children: ReactNode }) {
+  return (
+    <p
+      id={id}
+      role="status"
+      className="flex items-start gap-1.5 text-[13px] font-medium text-expense leading-snug"
+    >
+      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+      <span className="min-w-0 break-words">{children}</span>
+    </p>
   );
 }
 

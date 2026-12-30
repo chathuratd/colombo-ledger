@@ -1,7 +1,7 @@
 import type { CurrencyCode, SavingsGoal } from '../types';
 import { formatShortDate } from '../lib/dates';
 import { formatMinor } from '../lib/money';
-import type { SafeToSpend } from '../lib/planning';
+import type { SafeToSpend } from '../lib/safeToSpend';
 import { Sheet } from './Sheet';
 import { btnPrimary, btnSecondary } from './ui';
 
@@ -23,7 +23,15 @@ export function SafeToSpendSheet({
 }) {
   const unplaced = goals.filter((g) => !g.accountId && !g.investmentId && g.savedMinor > 0).length;
   const lines = [
-    { label: 'Net balance today', minor: safe.balanceMinor },
+    {
+      label: safe.hasCardDates ? 'Money in your accounts' : 'Net balance today',
+      minor: safe.balanceMinor,
+    },
+    ...(safe.hasCardDates ? [{ label: 'Due on cards', minor: -safe.cardsDueMinor }] : []),
+    ...(safe.cardsOwedMinor > 0
+      ? [{ label: 'Owed on cards without a due date', minor: -safe.cardsOwedMinor }]
+      : []),
+    ...(safe.loansMinor > 0 ? [{ label: 'Loan payments', minor: -safe.loansMinor }] : []),
     {
       label:
         safe.billCount === 0
@@ -78,6 +86,7 @@ export function SafeToSpendSheet({
       </dl>
       <p className="text-[13px] text-ink-muted leading-snug">
         Income you’re still waiting for isn’t counted, because it can come late.
+        {safe.hasCardDates && ' Newer card spending and later installments aren’t taken off yet.'}
         {unplaced > 0 &&
           ` ${unplaced === 1 ? '1 goal isn’t' : `${unplaced} goals aren’t`} taken off, because ${
             unplaced === 1 ? 'it doesn’t' : 'they don’t'

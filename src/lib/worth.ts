@@ -70,6 +70,8 @@ export interface WorthPoint {
   shortLabel: string;
   accountsMinor: number;
   investmentsMinor: number;
+  /** Below zero by what was still owed. */
+  loansMinor: number;
   totalMinor: number;
   /** What changed during the month. The three parts always add up to the total. */
   change: {
@@ -84,7 +86,7 @@ export interface WorthPoint {
 }
 
 /**
- * What accounts and investments were worth together at the end of each month, or today for the month
+ * What accounts, investments and loans came to together at the end of each month, or today for the month
  * that is still running. It starts with the first month there is anything from.
  */
 export function computeWorthSeries({
@@ -113,17 +115,22 @@ export function computeWorthSeries({
   ].reduce((first, date) => (date < first ? date : first), todayIso).slice(0, 7);
 
   const worthOn = (dateIso: string) => {
-    const accountsMinor = computeNetWorth(
+    const { totalMinor: accountsMinor, loansMinor } = computeNetWorth(
       accounts,
       computeAccountBalances(accounts, transactions, dateIso),
-    ).totalMinor;
+    );
     const investmentsMinor = computePortfolio(
       investments.map((i) => asKnownOn(i, values, dateIso)),
       transactions,
       currency,
       dateIso,
     ).valueMinor;
-    return { accountsMinor, investmentsMinor, totalMinor: accountsMinor + investmentsMinor };
+    return {
+      accountsMinor,
+      investmentsMinor,
+      loansMinor,
+      totalMinor: accountsMinor + investmentsMinor + loansMinor,
+    };
   };
 
   const end = endMonthKey > currentMonth ? currentMonth : endMonthKey;

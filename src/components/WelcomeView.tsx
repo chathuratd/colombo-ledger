@@ -44,7 +44,7 @@ export function WelcomeView({
 
   const upload = local ? prepareForUpload(local.data) : null;
   const seed = createSeedData();
-  const empty = { institutions: [], accounts: [], transactions: [], budgets: [], recurring: [], goals: [], people: [], investments: [], investmentValues: [] };
+  const empty = { institutions: [], accounts: [], transactions: [], budgets: [], recurring: [], goals: [], people: [], investments: [], investmentValues: [], installmentPlans: [] };
 
   return (
     <AuthPage title="How do you want to start?" description={`Signed in as ${email}`}>
