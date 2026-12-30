@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { projectOrigin } from '../src/lib/projectUrl.ts';
+import { needsCode } from '../src/lib/signInLevel.ts';
 import { DEFAULT_CURRENCY } from '../src/types.ts';
 import { reply, setting } from './http.ts';
 
@@ -30,15 +31,21 @@ async function refuseSignedOut(request: Request): Promise<Response | null> {
   }
 
   let status = 0;
+  let isHalfway = false;
   try {
     const check = await fetch(`${origin}/auth/v1/user`, {
       headers: { apikey: key, Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(10_000),
     });
     status = check.status;
+    if (check.ok) {
+      const user = (await check.json()) as { factors?: Array<{ status: string }> };
+      isHalfway = needsCode(token, user.factors);
+    }
   } catch {
-    // Falls through to the last message below.
+    status = 0; // Gives the last message below.
   }
+  if (isHalfway) return reply(401, { error: 'Enter the code from your authenticator app first.' });
   if (status === 200) return null;
   if (status === 401 || status === 403) {
     return reply(401, { error: 'Your sign-in has expired. Sign out in Settings, then sign in again.' });
@@ -373,9 +380,11 @@ function mapUpstreamError(error: unknown): { status: number; message: string } {
       message: 'There was no usable sound in that recording. Please record it again, or type your note.',
     };
   }
+  // Its own words may describe the server, so they only go to the host's log.
+  console.error(`Voice: Gemini answered ${status}.`, rawMessage.slice(0, 300));
   return {
-    status: status >= 400 && status < 600 ? status : 502,
-    message: rawMessage.length > 260 ? `${rawMessage.slice(0, 260)}...` : rawMessage,
+    status: 502,
+    message: 'Gemini couldn’t read that just now. Your note is kept, so please retry.',
   };
 }
 

@@ -2,8 +2,10 @@ import type { Session } from '@supabase/supabase-js';
 import { useCallback, useEffect, useState } from 'react';
 import App from '../App';
 import { forgetReminderDevice, refreshReminderDevice } from '../lib/reminderDevice';
+import { needsCode } from '../lib/signInLevel';
 import { CONNECTION_ERROR, isConnectionError, openedRecoveryLink, supabase } from '../lib/supabase';
 import { LoadingLedgerSkeleton } from './FeedbackStates';
+import { SecondStepView } from './SecondStepView';
 import { AuthPage, NewPasswordView, SignInView } from './SignInView';
 
 /** Shows the ledger only to a signed-in user, and starts it afresh when the user changes. */
@@ -22,7 +24,8 @@ export function AuthGate() {
     return () => data.subscription.unsubscribe();
   }, []);
 
-  const userId = session?.user.id;
+  const halfway = Boolean(session && needsCode(session.access_token, session.user.factors));
+  const userId = halfway ? undefined : session?.user.id;
   useEffect(() => {
     if (userId) void refreshReminderDevice();
   }, [userId]);
@@ -46,6 +49,8 @@ export function AuthGate() {
     );
   }
   if (!session) return <SignInView />;
+  // Before anything else, also before a new password from an email link.
+  if (halfway) return <SecondStepView session={session} onSignOut={signOut} />;
   if (choosingPassword) return <NewPasswordView onDone={() => setChoosingPassword(false)} />;
   return <App key={session.user.id} email={session.user.email ?? ''} onSignOut={signOut} />;
 }

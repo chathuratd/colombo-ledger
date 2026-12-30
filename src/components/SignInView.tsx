@@ -1,44 +1,17 @@
 import type { AuthError } from '@supabase/supabase-js';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import {
-  CONNECTION_ERROR,
-  isConnectionError,
-  openedBrokenLink,
-  requireSupabase,
-} from '../lib/supabase';
+import { describeAuthError, openedBrokenLink, requireSupabase } from '../lib/supabase';
 import { btnPrimary, btnSecondary, card, Field, FieldError } from './ui';
 
-const MIN_PASSWORD_LENGTH = 8;
+const MIN_PASSWORD_LENGTH = 12;
 
-const linkBtn =
+export const linkBtn =
   'min-h-12 px-2 rounded-xl text-[15px] font-semibold text-accent hover:bg-accent-soft transition-colors disabled:opacity-45';
+
+const PASSWORD_HINT = `At least ${MIN_PASSWORD_LENGTH} characters, and not one you use anywhere else.`;
 
 /** Where Supabase's email links come back to. */
 const returnUrl = () => `${window.location.origin}/`;
-
-function describeAuthError(error: AuthError): string {
-  if (isConnectionError(error.message)) return CONNECTION_ERROR;
-  switch (error.code) {
-    case 'invalid_credentials':
-      return 'That email and password don’t match.';
-    case 'email_not_confirmed':
-      return 'Confirm your email first, using the link we sent you.';
-    case 'user_already_exists':
-    case 'email_exists':
-      return 'There is already an account for that email. Sign in instead.';
-    case 'over_email_send_rate_limit':
-    case 'over_request_rate_limit':
-      return 'Too many tries in a short time. Wait a while, then try again.';
-    case 'email_address_not_authorized':
-      return 'This app can’t send email to that address yet. Its owner needs to set up an email service in Supabase.';
-    case 'signup_disabled':
-      return 'New accounts are turned off for this app.';
-    case 'same_password':
-      return 'Choose a password that’s different from your current one.';
-    default:
-      return error.message;
-  }
-}
 
 /** The centred card used by every screen outside the ledger. */
 export function AuthPage({
@@ -285,7 +258,7 @@ export function SignInView() {
               if (errors.password) setErrors({ ...errors, password: undefined });
             }}
             error={errors.password}
-            hint={mode === 'sign-up' ? `At least ${MIN_PASSWORD_LENGTH} characters.` : undefined}
+            hint={mode === 'sign-up' ? PASSWORD_HINT : undefined}
           />
         )}
         {errors.form && <FieldError>{errors.form}</FieldError>}
@@ -346,7 +319,7 @@ export function NewPasswordView({ onDone }: { onDone: () => void }) {
             setError('');
           }}
           error={error}
-          hint={`At least ${MIN_PASSWORD_LENGTH} characters.`}
+          hint={PASSWORD_HINT}
         />
         <button type="submit" disabled={busy} className={`${btnPrimary} w-full`}>
           {busy ? 'Saving…' : 'Save password'}

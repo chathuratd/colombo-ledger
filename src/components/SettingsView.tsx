@@ -48,6 +48,7 @@ import {
 } from '../lib/portability';
 import { prepareForUpload } from '../lib/ledgerRows';
 import { RemindersSetting } from './RemindersSetting';
+import { SecuritySetting } from './SecuritySetting';
 import { Sheet } from './Sheet';
 import { SkippedList } from './WelcomeView';
 import {
@@ -680,6 +681,13 @@ export function SettingsView({
         <SectionBar id="reminders-heading" title="Reminders" />
         <div className={`${card} p-4 sm:p-5 space-y-5`}>
           <RemindersSetting data={{ recurring, investments, budgets, categories, transactions }} />
+        </div>
+      </section>
+
+      <section aria-labelledby="security-heading">
+        <SectionBar id="security-heading" title="Security" />
+        <div className={`${card} p-4 sm:p-5 space-y-5`}>
+          <SecuritySetting />
         </div>
       </section>
 

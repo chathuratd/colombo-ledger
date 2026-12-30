@@ -30,6 +30,7 @@ import {
 } from './ledgerRows';
 import { createSeedData } from './seed';
 import { CONNECTION_ERROR, isConnectionError, requireSupabase } from './supabase';
+import { refuseWithoutCode } from './twoStep';
 
 export interface LedgerSnapshot extends LedgerData {
   settings: AppSettings;
@@ -327,6 +328,7 @@ export async function loadLedger(): Promise<LedgerSnapshot | null> {
     readAll<Parameters<typeof personRow.from>[0]>('people'),
     readAll<Parameters<typeof investmentRow.from>[0]>('investments'),
     readAll<Parameters<typeof investmentValueRow.from>[0]>('investment_values'),
+    refuseWithoutCode(),
   ]);
   if (user.error) throw new Error(describeError(user.error));
   savedPreferences = readPreferences(user.data.user.user_metadata);
