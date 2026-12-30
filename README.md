@@ -94,6 +94,8 @@ Create the tables in **one** of these ways:
      for reminders.
   8. `20261231200000_reminder_choices.sql` remembers what each person wants reminders about, and when.
      Without it, everyone who turned them on gets everything in the morning.
+  9. `20261231230000_two_step_sign_in.sql` lets people protect their ledger with two-step sign-in. It needs
+     all the files above. Without it, Settings doesn't offer two-step sign-in.
 - **With the Supabase CLI**, which reads `SUPABASE_DB_PASSWORD` from your terminal's environment:
 
   ```
@@ -196,6 +198,32 @@ People sign up with an email address and a password. In Supabase, under Authenti
   every other address you use to the redirect URLs. Confirmation and password-reset links go there.
 - **Emails:** Supabase's built-in email is for testing. It only writes to members of your project's team,
   and only a couple of times an hour. Set up custom SMTP before anyone else signs up.
+
+## Security
+
+- **Row-level security** on every table lets each person reach only their own rows. Nobody can read anything
+  without signing in.
+- **Two-step sign-in** is turned on in Settings, under Security. After the password it asks for a code from
+  an authenticator app. The database checks it too, so a password alone opens nothing.
+- **Signing out other devices** is in the same place, for a lost phone. A device that has the app open can
+  keep it open until its sign-in runs out, within an hour.
+- **New passwords** need 12 characters. Supabase has its own minimum under Authentication, Sign In /
+  Providers, Email, so set that to 12 as well.
+- **The browser** only runs this site's own code, and only connects to this site, its Supabase project and
+  Google Fonts. The list is in [`vite.config.ts`](vite.config.ts).
+- **`npm run dev`** only answers this computer. To open it from your phone on the same Wi-Fi, set `HOST` to
+  `0.0.0.0`, and only on a network you trust.
+
+**If someone loses their authenticator app,** run this in the Supabase SQL Editor with their email address.
+Their password alone then works again, until they turn two-step sign-in back on:
+
+```sql
+delete from auth.mfa_factors
+where user_id = (select id from auth.users where email = 'name@example.com');
+```
+
+Whoever can sign in to the Supabase project can read everything in it, so protect that account at least as
+well as the app: its own two-step sign-in matters most.
 
 ## Voice entry
 

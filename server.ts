@@ -1,6 +1,7 @@
 import { config as loadEnv } from 'dotenv';
 import express, { type Request as ExpressRequest, type Response as ExpressResponse } from 'express';
 import fs from 'node:fs';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,9 @@ loadEnv({ path: [path.join(root, '.env.local'), path.join(root, '.env')], quiet:
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
+// On your own computer, nobody else on the network can open the app or read its code. A host has to let
+// visitors in. Set HOST to change either.
+const HOST = process.env.HOST || (isProduction ? '0.0.0.0' : '127.0.0.1');
 
 /** Lets Express serve a function written for Vercel and Netlify. */
 const serve =
@@ -36,6 +40,8 @@ const serve =
 
 async function createApp() {
   const app = express();
+  app.disable('x-powered-by');
+  const server = createServer(app);
 
   app.all('/api/voice/parse', serve(handleVoiceRequest));
   app.all('/api/reminders', serve(handleRemindersRequest));
@@ -48,7 +54,8 @@ async function createApp() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        // Shares the app's own port, because one of its own would be open to the whole network.
+        hmr: process.env.DISABLE_HMR !== 'true' && { server },
       },
       appType: 'spa',
     });
@@ -66,7 +73,7 @@ async function createApp() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  server.listen(PORT, HOST, () => {
     console.log(`Colombo Ledger listening on http://localhost:${PORT}`);
   });
 }

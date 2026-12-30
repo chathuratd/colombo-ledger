@@ -200,6 +200,13 @@ export async function forgetReminderDevice(): Promise<void> {
   ]);
 }
 
+/** Stops reminders on every device but this one, for when the others are signed out. */
+export async function forgetOtherDevices(): Promise<void> {
+  const own = isSupported() ? await currentSubscription() : null;
+  const { error } = await requireSupabase().from(DEVICES).delete().neq('endpoint', own?.endpoint ?? '');
+  if (error && !isMissingTable(error)) throw failure(new Error(error.message));
+}
+
 /** Calls back with the page to open when a reminder is tapped while the app is already open. */
 export function onReminderTap(open: (hash: string) => void): () => void {
   if (!('serviceWorker' in navigator)) return () => {};
