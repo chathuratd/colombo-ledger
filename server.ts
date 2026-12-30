@@ -39,8 +39,9 @@ async function createApp() {
 
   app.all('/api/voice/parse', serve(handleVoiceRequest));
   app.all('/api/reminders', serve(handleRemindersRequest));
-  // Nothing starts this by itself here. A host that runs this file needs its own daily job for it.
-  app.all('/api/reminders/daily', serve(handleDailyRequest));
+  // Nothing starts these by itself here. A host that runs this file needs its own daily jobs for them.
+  app.all('/api/reminders/daily', serve((request) => handleDailyRequest(request, 'morning')));
+  app.all('/api/reminders/evening', serve((request) => handleDailyRequest(request, 'evening')));
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');

@@ -7,6 +7,8 @@ import {
   turnOnReminders,
   type ReminderState,
 } from '../lib/reminderDevice';
+import type { ReminderData } from '../lib/reminders';
+import { ReminderChoicesSetting } from './ReminderChoicesSetting';
 import { btnSecondary, FieldError, Segmented } from './ui';
 
 const WHY_NOT: Partial<Record<ReminderState['kind'], string>> = {
@@ -18,8 +20,8 @@ const WHY_NOT: Partial<Record<ReminderState['kind'], string>> = {
   'not-set-up': 'Reminders aren’t set up for this site yet. Its README explains how.',
 };
 
-/** Reminders are turned on for each phone or computer, not for the whole ledger. */
-export function RemindersSetting() {
+/** Reminders are turned on for each phone or computer. What they are about is the same on all of them. */
+export function RemindersSetting({ data }: { data: ReminderData }) {
   const [state, setState] = useState<ReminderState | null>(null);
   const [busy, setBusy] = useState<'' | 'switching' | 'testing'>('');
   const [error, setError] = useState('');
@@ -86,52 +88,55 @@ export function RemindersSetting() {
   const canChoose = state && 'publicKey' in state;
 
   return (
-    <div className="space-y-1.5">
-      <p className="text-[13px] font-semibold text-ink-secondary">Reminders on this device</p>
-      {(canChoose || (!state && !error)) && (
-        <div aria-busy={!state || Boolean(busy)} className={state ? '' : 'opacity-60'}>
-          <Segmented
-            label="Reminders on this device"
-            options={[
-              { value: 'off', label: 'Off', icon: BellOff },
-              { value: 'on', label: 'On', icon: Bell },
-            ]}
-            value={state?.kind === 'on' ? 'on' : 'off'}
-            onChange={choose}
-          />
-        </div>
-      )}
-      <p className="text-[13px] text-ink-muted leading-snug">
-        {(state && WHY_NOT[state.kind]) ||
-          'Once a day at most, when a bill or fixed deposit is due or you’ve gone over a budget. They show names, but never amounts.'}
-      </p>
-      {error && <FieldError>{error}</FieldError>}
-      <p role="status" className={notice || busy === 'switching' ? 'text-[13px] font-medium text-ink-secondary' : 'sr-only'}>
-        {busy === 'switching' ? 'Just a moment…' : notice}
-      </p>
-      {!state && error && (
-        <button
-          type="button"
-          onClick={() => {
-            setError('');
-            setTries((n) => n + 1);
-          }}
-          className={btnSecondary}
-        >
-          Try again
-        </button>
-      )}
-      {state?.kind === 'on' && (
-        <button
-          type="button"
-          disabled={Boolean(busy)}
-          onClick={() => void run('testing', test)}
-          className={`${btnSecondary} mt-1.5`}
-        >
-          <Send className="w-4 h-4" aria-hidden="true" />
-          {busy === 'testing' ? 'Sending…' : 'Send a test'}
-        </button>
-      )}
-    </div>
+    <>
+      <div className="space-y-1.5">
+        <p className="text-[13px] font-semibold text-ink-secondary">On this device</p>
+        {(canChoose || (!state && !error)) && (
+          <div aria-busy={!state || Boolean(busy)} className={state ? '' : 'opacity-60'}>
+            <Segmented
+              label="Reminders on this device"
+              options={[
+                { value: 'off', label: 'Off', icon: BellOff },
+                { value: 'on', label: 'On', icon: Bell },
+              ]}
+              value={state?.kind === 'on' ? 'on' : 'off'}
+              onChange={choose}
+            />
+          </div>
+        )}
+        <p className="text-[13px] text-ink-muted leading-snug">
+          {(state && WHY_NOT[state.kind]) ||
+            'Once a day at most, for bills, fixed deposits and budgets. They show names, but never amounts.'}
+        </p>
+        {error && <FieldError>{error}</FieldError>}
+        <p role="status" className={notice || busy === 'switching' ? 'text-[13px] font-medium text-ink-secondary' : 'sr-only'}>
+          {busy === 'switching' ? 'Just a moment. The first time can take up to a minute.' : notice}
+        </p>
+        {!state && error && (
+          <button
+            type="button"
+            onClick={() => {
+              setError('');
+              setTries((n) => n + 1);
+            }}
+            className={btnSecondary}
+          >
+            Try again
+          </button>
+        )}
+        {state?.kind === 'on' && (
+          <button
+            type="button"
+            disabled={Boolean(busy)}
+            onClick={() => void run('testing', test)}
+            className={`${btnSecondary} mt-1.5`}
+          >
+            <Send className="w-4 h-4" aria-hidden="true" />
+            {busy === 'testing' ? 'Sending…' : 'Send a test'}
+          </button>
+        )}
+      </div>
+      {state?.kind === 'on' && <ReminderChoicesSetting data={data} />}
+    </>
   );
 }

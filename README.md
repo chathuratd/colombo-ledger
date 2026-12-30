@@ -67,8 +67,8 @@ Authentication.
 | `api/voice/parse.ts` | Runs it on Vercel |
 | `netlify/functions/voice-parse.ts` | Runs it on Netlify |
 | `server/reminders.ts` | Reminders. The same code runs everywhere |
-| `api/reminders/` | Runs them on Vercel. `vercel.json` sets the time of the daily check |
-| `netlify/functions/reminders*.ts` | Runs them on Netlify, and sets the time there |
+| `api/reminders/` | Runs them on Vercel. `vercel.json` sets the times of the two daily checks |
+| `netlify/functions/reminders*.ts` | Runs them on Netlify, and sets the times there |
 | `server.ts` | Runs the whole app on your computer, or on a host that keeps a Node server running (`npm run build`, then `npm start` with `NODE_ENV=production`) |
 
 ## Database
@@ -92,6 +92,8 @@ Create the tables in **one** of these ways:
      a goal follow an account or an investment.
   7. `20261231150000_reminders.sql` remembers which devices want reminders. The app works without it, except
      for reminders.
+  8. `20261231200000_reminder_choices.sql` remembers what each person wants reminders about, and when.
+     Without it, everyone who turned them on gets everything in the morning.
 - **With the Supabase CLI**, which reads `SUPABASE_DB_PASSWORD` from your terminal's environment:
 
   ```
@@ -156,11 +158,13 @@ deleted once nothing uses it.
 ## Reminders
 
 A phone or computer can show a notification, also while the app is closed, when a bill or fixed deposit is
-due or a budget has been passed. Each one is turned on under Settings, on the device itself.
+due, or a budget is nearly used or has been passed. Each device is turned on under Settings, on the device
+itself. What to be reminded of, and whether in the morning or the evening, is chosen there too and counts
+for all of a person's devices. Settings also lists what is coming up.
 
 To set them up on the host:
 
-1. Run `20261231150000_reminders.sql`. See [Database](#database).
+1. Run `20261231150000_reminders.sql` and `20261231200000_reminder_choices.sql`. See [Database](#database).
 2. Run `npm run reminder-keys` once. It prints `REMINDER_PRIVATE_KEY` and `CRON_SECRET`.
 3. In Supabase, under Project Settings, API Keys, make a secret key for this alone. That is
    `SUPABASE_SECRET_KEY`. It can read every ledger in the project, so treat it like a password.
@@ -168,11 +172,13 @@ To set them up on the host:
 
 How they work:
 
-- **Once a day**, at 2:00 UTC (7:30 in Sri Lanka), the host starts a check. Vercel's free plan may start it up
-  to an hour later. To change the time, edit `vercel.json` or `netlify/functions/reminders-daily.ts`.
+- **Twice a day**, at 2:00 and 14:00 UTC (7:30 in the morning and evening in Sri Lanka), the host starts a
+  check for the people who chose that time, so each person hears once a day at most. Vercel's free plan may
+  start it up to an hour later. To change a time, edit `SEND_HOUR_UTC` in `src/lib/reminders.ts`, then
+  `vercel.json` and `netlify/functions/`. A test checks that they match.
 - **Bills** are mentioned from the reminder day set on the bill, again on the day itself, and once when late.
   **Deposits** are mentioned before they mature and when there is interest to confirm. **Budgets** are
-  mentioned once a month. Everything new on one day comes as one notification.
+  mentioned once a month when 80% is used, and once when passed. Everything new on one day comes as one notification.
 - **Amounts are never in them**, because a phone shows notifications while it is locked. Names are.
 - They go through the browser maker's own service, such as Google's for Chrome, sealed so that only the
   device can read them. The app never sends to any other address.
@@ -180,7 +186,7 @@ How they work:
 - New keys from `npm run reminder-keys` stop the reminders on every device until each turns them on again.
 
 `npm run dev` can turn reminders on and send a test once the same settings are in `.env.local`, but nothing
-starts the daily check there.
+starts the daily checks there.
 
 ## Email sign-in
 
