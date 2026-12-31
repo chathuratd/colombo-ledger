@@ -2843,6 +2843,7 @@ export default function App({
           transactions={transactions}
           investments={investments}
           investmentValues={investmentValues}
+          installmentPlans={installmentPlans}
           currency={settings.currency}
           selectedMonth={selectedMonth}
           onMonthChange={setSelectedMonth}

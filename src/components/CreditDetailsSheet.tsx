@@ -49,6 +49,7 @@ export function creditSummary(
     if (statement && statement.dueMinor > 0) {
       lines.push(`${plain(statement.dueMinor)} ${dueText(statement.daysUntilDue).toLowerCase()}`);
     }
+    if (card.laterMinor > 0) lines.push(`${plain(card.laterMinor)} in later installments`);
   }
   if (loan) {
     const { paymentsLeft, daysUntilDue } = loan;
@@ -172,8 +173,10 @@ export function CreditDetailsSheet({
               )}
             </>
           )}
-          {card.next && card.next.laterMinor > 0 && (
-            <DetailRow label="Later, in installments">{plain(card.next.laterMinor)}</DetailRow>
+          {(card.next ?? card).laterMinor > 0 && (
+            <DetailRow label={card.next ? 'After that, in installments' : 'Later, in installments'}>
+              {plain((card.next ?? card).laterMinor)}
+            </DetailRow>
           )}
           {account.note && <DetailRow label="Note">{account.note}</DetailRow>}
         </dl>

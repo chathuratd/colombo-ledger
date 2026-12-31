@@ -2,10 +2,12 @@ import {
   tracksUnits,
   type Account,
   type CurrencyCode,
+  type InstallmentPlan,
   type Investment,
   type InvestmentValue,
   type Transaction,
 } from '../types';
+import { computeCredit, laterInstallmentsMinor } from './credit';
 import { formatMonthLabel, formatShortMonth, monthEndIso, shiftMonthKey, toLocalIsoDate } from './dates';
 import { computePortfolio } from './investments';
 import { computeAccountBalances, computeNetWorth } from './ledger';
@@ -72,6 +74,8 @@ export interface WorthPoint {
   investmentsMinor: number;
   /** Below zero by what was still owed. */
   loansMinor: number;
+  /** Below zero by the card installments that were still to come. */
+  installmentsMinor: number;
   totalMinor: number;
   /** What changed during the month. The three parts always add up to the total. */
   change: {
@@ -94,6 +98,7 @@ export function computeWorthSeries({
   investments,
   values,
   transactions,
+  installmentPlans,
   currency,
   endMonthKey,
   monthCount,
@@ -103,6 +108,7 @@ export function computeWorthSeries({
   investments: Investment[];
   values: InvestmentValue[];
   transactions: Transaction[];
+  installmentPlans: InstallmentPlan[];
   currency: CurrencyCode;
   endMonthKey: string;
   monthCount: number;
@@ -114,10 +120,12 @@ export function computeWorthSeries({
     ...[...accounts, ...investments].map((item) => toLocalIsoDate(new Date(item.createdAt))),
   ].reduce((first, date) => (date < first ? date : first), todayIso).slice(0, 7);
 
+  const cardsWithPlans = accounts.filter((a) => installmentPlans.some((p) => p.accountId === a.id));
   const worthOn = (dateIso: string) => {
-    const { totalMinor: accountsMinor, loansMinor } = computeNetWorth(
+    const { totalMinor: accountsMinor, loansMinor, installmentsMinor, allOwedMinor } = computeNetWorth(
       accounts,
       computeAccountBalances(accounts, transactions, dateIso),
+      laterInstallmentsMinor(computeCredit(cardsWithPlans, transactions, installmentPlans, dateIso)),
     );
     const investmentsMinor = computePortfolio(
       investments.map((i) => asKnownOn(i, values, dateIso)),
@@ -129,7 +137,8 @@ export function computeWorthSeries({
       accountsMinor,
       investmentsMinor,
       loansMinor,
-      totalMinor: accountsMinor + investmentsMinor + loansMinor,
+      installmentsMinor,
+      totalMinor: allOwedMinor + investmentsMinor,
     };
   };
 

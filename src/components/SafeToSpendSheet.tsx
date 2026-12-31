@@ -31,6 +31,9 @@ export function SafeToSpendSheet({
     ...(safe.cardsOwedMinor > 0
       ? [{ label: 'Owed on cards without a due date', minor: -safe.cardsOwedMinor }]
       : []),
+    ...(safe.installmentsMinor > 0
+      ? [{ label: 'Installments still coming up', minor: -safe.installmentsMinor }]
+      : []),
     ...(safe.loansMinor > 0 ? [{ label: 'Loan payments', minor: -safe.loansMinor }] : []),
     {
       label:

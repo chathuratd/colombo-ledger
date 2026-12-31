@@ -34,7 +34,7 @@ import type { PlanTab } from '../lib/navigation';
 import type { OwedSummary } from '../lib/owed';
 import { computeBudgetProgress, getDueRecurringRules } from '../lib/planning';
 import { computeSafeToSpend } from '../lib/safeToSpend';
-import { creditDue, type Credit } from '../lib/credit';
+import { creditDue, laterInstallmentsMinor, type Credit } from '../lib/credit';
 import { ACCOUNT_GROUP_LABELS, countAccounts, groupAccounts, netBalanceParts } from '../lib/accountGroups';
 import { AccountBadge } from './AccountIcon';
 import { BanksCard } from './BanksCard';
@@ -71,7 +71,12 @@ function HeroFigures({
 }) {
   return (
     <>
-      <span className="min-w-0 flex-1 flex flex-wrap gap-x-6 gap-y-1">
+      <span
+        className={`min-w-0 flex-1 gap-x-6 ${
+          // Four don't fit side by side, so they line up two by two.
+          items.length > 3 ? 'grid grid-cols-2 gap-y-2' : 'flex flex-wrap gap-y-1'
+        }`}
+      >
         {items.map((item) => (
           <span key={item.label} className="min-w-0">
             <span className="block text-[13px] text-hero-muted">{item.label}</span>
@@ -170,7 +175,14 @@ export function OverviewView({
   const accountMap = Object.fromEntries(accounts.map((a) => [a.id, a]));
   const categoryMap = Object.fromEntries(categories.map((c) => [c.id, c]));
 
-  const netWorth = computeNetWorth(accounts, balances);
+  const netWorth = computeNetWorth(accounts, balances, laterInstallmentsMinor(credit));
+  /** Owed over months or years, so not in the net balance. */
+  const laterDebts = [
+    ...(hasLoans ? [{ label: 'Loans', minor: netWorth.loansMinor }] : []),
+    ...(netWorth.installmentsMinor < 0
+      ? [{ label: 'Later installments', minor: netWorth.installmentsMinor }]
+      : []),
+  ];
   const monthly = computeMonthlySummary(transactions, selectedMonth);
   const budgetRows = computeBudgetProgress(budgets, transactions, categories, selectedMonth);
   const dueReminders = getDueRecurringRules(recurring);
@@ -329,13 +341,13 @@ export function OverviewView({
                 <ChevronRight className="w-4 h-4 shrink-0 -mr-1.5" aria-hidden="true" />
               </button>
             )}
-            {hasLoans && investments.length === 0 && (
+            {laterDebts.length > 0 && investments.length === 0 && (
               <button type="button" onClick={onManageAccounts} className={`mt-2 ${heroRow}`}>
                 <HeroFigures
                   currency={currency}
                   items={[
-                    { label: 'Loans', minor: netWorth.loansMinor },
-                    { label: 'Total worth', minor: netWorth.totalMinor + netWorth.loansMinor },
+                    ...laterDebts,
+                    { label: 'Total worth', minor: netWorth.allOwedMinor },
                   ]}
                 />
               </button>
@@ -350,10 +362,10 @@ export function OverviewView({
                   currency={currency}
                   items={[
                     { label: 'Investments', minor: portfolio.valueMinor },
-                    ...(hasLoans ? [{ label: 'Loans', minor: netWorth.loansMinor }] : []),
+                    ...laterDebts,
                     {
-                      label: hasLoans ? 'Total worth' : 'Total with balance',
-                      minor: netWorth.totalMinor + netWorth.loansMinor + portfolio.valueMinor,
+                      label: laterDebts.length > 0 ? 'Total worth' : 'Total with balance',
+                      minor: netWorth.allOwedMinor + portfolio.valueMinor,
                     },
                   ]}
                 />

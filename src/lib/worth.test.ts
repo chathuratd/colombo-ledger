@@ -27,7 +27,7 @@ const value = (investmentId: string, date: string, unitPriceE4?: number, gainMin
 
 const series = (patch: Partial<Parameters<typeof computeWorthSeries>[0]>) =>
   computeWorthSeries({
-    accounts: [account('bank', 100_000)], investments: [], values: [], transactions: [],
+    accounts: [account('bank', 100_000)], investments: [], values: [], transactions: [], installmentPlans: [],
     currency: 'LKR', endMonthKey: '2026-04', monthCount: 6, todayIso: '2026-04-15', ...patch,
   });
 
@@ -36,6 +36,27 @@ describe('Total worth over time', () => {
     assert.deepEqual(series({}).map((p) => p.monthKey), ['2026-01', '2026-02', '2026-03', '2026-04']);
     assert.deepEqual(series({ endMonthKey: '2026-09' }).at(-1)?.monthKey, '2026-04');
     assert.deepEqual(series({ endMonthKey: '2025-06' }), []);
+  });
+
+  it('keeps installments still to come out of the net balance, and in the total', () => {
+    const card: Account = { ...account('card', 0), type: 'card', statementDay: 18, dueDay: 5 };
+    const phone = entry('expense', '2026-02-10', 12_000, { accountId: 'card' });
+    const plan = {
+      id: 'p', accountId: 'card', transactionId: phone.id, name: 'Phone', amountMinor: 12_000, totalMinor: 12_000,
+      months: 12, firstDate: '2026-02-18', createdAt: at('2026-02-10'), updatedAt: at('2026-02-10'),
+    };
+    const points = series({
+      accounts: [account('bank', 100_000), card],
+      // March's payment covers February's statement.
+      transactions: [phone, entry('transfer', '2026-03-04', 1_000, { toAccountId: 'card' })],
+      installmentPlans: [plan],
+    });
+    assert.deepEqual(points.map((p) => p.accountsMinor), [100_000, 99_000, 98_000, 98_000]);
+    assert.deepEqual(points.map((p) => p.installmentsMinor), [0, -11_000, -10_000, -10_000]);
+    assert.deepEqual(points.map((p) => p.totalMinor), [100_000, 88_000, 88_000, 88_000]);
+    points.forEach((p) => assert.equal(p.totalMinor, p.accountsMinor + p.investmentsMinor + p.loansMinor + p.installmentsMinor));
+    // All of it is spending in the month it was bought, and none of it after that.
+    assert.deepEqual(points.map((p) => p.change.totalMinor), [0, -12_000, 0, 0]);
   });
 
   it('takes off what is owed on a loan, and counts only its interest as spending', () => {

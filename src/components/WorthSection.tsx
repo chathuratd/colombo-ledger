@@ -24,7 +24,7 @@ interface Line {
   valueOf: (point: WorthPoint) => number;
 }
 
-/** The same figure as on Home, so what is owed on cards is already off it. */
+/** The same figure as on Home, so what is owed on cards now is already off it. */
 const ACCOUNTS: Line = { label: 'Net balance', color: 'var(--chart-accounts)', width: 2, valueOf: (p) => p.accountsMinor };
 const INVESTMENTS: Line = {
   label: 'Investments',
@@ -32,7 +32,13 @@ const INVESTMENTS: Line = {
   width: 2,
   valueOf: (p) => p.investmentsMinor,
 };
-const LOANS: Line = { label: 'Loans', color: 'var(--chart-loans)', width: 2, valueOf: (p) => p.loansMinor };
+/** Everything that is paid back over months or years. */
+const LATER: Line = {
+  label: 'Loans',
+  color: 'var(--chart-loans)',
+  width: 2,
+  valueOf: (p) => p.loansMinor + p.installmentsMinor,
+};
 const TOTAL: Line = { label: 'Total', color: 'var(--text-primary)', width: 2.5, valueOf: (p) => p.totalMinor };
 
 /** Round steps that cover every value. Starts at zero unless everything is far above it. */
@@ -173,7 +179,16 @@ export function WorthSection({
   const { change } = active;
   const isRunning = active.monthKey === toMonthKey();
   const hasLoans = series.some((p) => p.loansMinor !== 0);
-  const parts = [ACCOUNTS, ...(hasInvestments ? [INVESTMENTS] : []), ...(hasLoans ? [LOANS] : [])];
+  const hasInstallments = series.some((p) => p.installmentsMinor !== 0);
+  const later = {
+    ...LATER,
+    label: !hasInstallments ? 'Loans' : hasLoans ? 'Loans and installments' : 'Later installments',
+  };
+  const parts = [
+    ACCOUNTS,
+    ...(hasInvestments ? [INVESTMENTS] : []),
+    ...(hasLoans || hasInstallments ? [later] : []),
+  ];
   // With accounts alone, the total would be the same line. It comes last, to be drawn on top.
   const lines = parts.length > 1 ? [...parts, TOTAL] : [TOTAL];
   const factor = 10 ** CURRENCIES[currency].decimals;
@@ -203,7 +218,7 @@ export function WorthSection({
         </p>
         <dl className="grid grid-cols-2 sm:flex gap-x-4 gap-y-1.5 sm:gap-x-8">
           {[TOTAL, ...lines.slice(0, -1)].map((line) => (
-            <div key={line.label} className="min-w-0 max-sm:first:col-span-2">
+            <div key={line.label} className="min-w-0 max-sm:first:col-span-2 max-sm:last:even:col-span-2">
               <dt className="text-[13px] text-ink-muted inline-flex items-center gap-1.5">
                 <span
                   className="w-3.5 h-[3px] rounded-full"
