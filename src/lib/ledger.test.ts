@@ -113,6 +113,7 @@ test('computeAccountBalances and computeNetWorth handle transfers accurately', (
   const net = computeNetWorth(accounts, balances);
   assert.equal(net.assetsMinor, 725000);
   assert.equal(net.liabilitiesMinor, -50000);
+  assert.equal(net.cardsMinor, -50000);
   assert.equal(net.totalMinor, 675000);
 });
 

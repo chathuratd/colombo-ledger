@@ -12,6 +12,7 @@ import {
   type RecurringRule,
   type SavingsGoal,
 } from '../types';
+import { accountFieldLabel } from '../lib/accountGroups';
 import {
   formatMonthLabel,
   formatMonthName,
@@ -32,6 +33,7 @@ import {
   nextBudgetChange,
   nextDueDateAfter,
 } from '../lib/planning';
+import { AccountOptions } from './AccountOptions';
 import { Sheet } from './Sheet';
 import { btnPrimary, btnSecondary, Field, FieldError, Segmented } from './ui';
 
@@ -371,11 +373,7 @@ export function RecurringSheet({
     if (saved) onClose();
   }
 
-  const accountOptions = accounts.map((acc) => (
-    <option key={acc.id} value={acc.id}>
-      {acc.name}
-    </option>
-  ));
+  const accountOptions = <AccountOptions accounts={accounts} />;
 
   return (
     <Sheet
@@ -436,7 +434,7 @@ export function RecurringSheet({
           )}
         </Field>
       </div>
-      <Field label={isTransfer ? 'From account' : 'Account'} error={errors.account}>
+      <Field label={isTransfer ? 'From account' : accountFieldLabel(accounts)} error={errors.account}>
         {(control) => (
           <select
             {...control}
@@ -689,15 +687,7 @@ export function GoalSheet({
             }}
           >
             <option value="">Somewhere else</option>
-            {accounts.length > 0 && (
-              <optgroup label="Accounts">
-                {accounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
+            <AccountOptions accounts={accounts} alwaysHeaded />
             {holdings.length > 0 && (
               <optgroup label="Investments">
                 {holdings.map(({ investment }) => (
@@ -869,6 +859,7 @@ export function RecordBillSheet({
   const [errors, setErrors] = useState<Partial<Record<'amount' | 'account' | 'date', string>>>({});
   const [saving, setSaving] = useState(false);
   const toAccount = accounts.find((a) => a.id === rule.toAccountId);
+  const choices = accounts.filter((a) => (!a.archived && a.type !== 'loan') || a.id === rule.accountId);
   const parsedAmount = parseMoneyToMinor(form.amountInput, currency, POSITIVE);
   const isDifferent = parsedAmount.ok && parsedAmount.minor !== rule.amountMinor;
   const lowBalance =
@@ -946,7 +937,7 @@ export function RecordBillSheet({
         )}
       </Field>
       <Field
-        label={rule.type === 'transfer' ? 'From account' : 'Account'}
+        label={rule.type === 'transfer' ? 'From account' : accountFieldLabel(choices)}
         error={errors.account}
         hint={toAccount ? `Goes to ${toAccount.name}.` : undefined}
       >
@@ -959,13 +950,7 @@ export function RecordBillSheet({
               setErrors((prev) => ({ ...prev, account: undefined }));
             }}
           >
-            {accounts
-              .filter((a) => (!a.archived && a.type !== 'loan') || a.id === rule.accountId)
-              .map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.name}
-                </option>
-              ))}
+            <AccountOptions accounts={choices} />
           </select>
         )}
       </Field>

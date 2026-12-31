@@ -24,6 +24,7 @@ import {
 import type { Holding } from '../lib/investments';
 import { describeEntry } from '../lib/investmentText';
 import { formatMinor, minorToInputString, parseMoneyToMinor } from '../lib/money';
+import { AccountOptions } from './AccountOptions';
 import { DetailRow, RecentEntries, useLeaveFor } from './DetailParts';
 import { InvestmentBadge } from './InvestmentParts';
 import { amountPlaceholder, SheetActions, type PlanSheetProps } from './PlanSheets';
@@ -375,11 +376,7 @@ export function AccountSelect({
     <Field label={label} hint={hint} warning={warning} error={error}>
       {(control) => (
         <select {...control} value={value} onChange={(e) => onChange(e.target.value)}>
-          {accounts.map((account) => (
-            <option key={account.id} value={account.id}>
-              {account.name}
-            </option>
-          ))}
+          <AccountOptions accounts={accounts} />
         </select>
       )}
     </Field>

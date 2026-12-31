@@ -30,6 +30,7 @@ import {
   type Person,
   type Transaction,
 } from '../types';
+import { accountFieldLabel } from '../lib/accountGroups';
 import { LOAN_TRANSFER_HINT } from '../lib/credit';
 import { formatDateWithYear, formatShortDate, toLocalIsoDate } from '../lib/dates';
 import { formatRateBps } from '../lib/fixedDeposits';
@@ -63,6 +64,7 @@ import {
   type VoiceDraftType,
 } from '../lib/voice';
 import { asksForBank, asksForMonths, asksForTerms, type DepositTerms } from '../lib/voiceDetails';
+import { AccountOptions } from './AccountOptions';
 import { AccountIcon } from './AccountIcon';
 import { EntryIcon } from './EntryIcon';
 import { Sheet } from './Sheet';
@@ -812,13 +814,8 @@ export function VoiceEntrySheet({
     const matchingCategories = categories.filter((c) =>
       item.type === 'income' ? c.kind === 'income' : c.kind === 'expense',
     );
-    const accountOptions = accounts
-      .filter((acc) => acc.type !== 'loan' || item.type === 'transfer')
-      .map((acc) => (
-        <option key={acc.id} value={acc.id}>
-          {acc.name}
-        </option>
-      ));
+    const offeredAccounts = accounts.filter((a) => a.type !== 'loan' || item.type === 'transfer');
+    const accountOptions = <AccountOptions accounts={offeredAccounts} />;
 
     const isInvestment = isInvestmentDraft(item.type);
     const isAccount = item.type === 'account';
@@ -967,7 +964,7 @@ export function VoiceEntrySheet({
               )}
             </Field>
             <Field
-              label={item.type === 'transfer' ? 'From account' : 'Account'}
+              label={item.type === 'transfer' ? 'From account' : accountFieldLabel(offeredAccounts)}
               error={errors.account}
               className="col-span-2 sm:col-span-1"
             >

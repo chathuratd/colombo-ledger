@@ -1,4 +1,5 @@
 import type { Account, Institution, Investment } from '../types.ts';
+import { countAccounts, splitAccounts } from './accountGroups.ts';
 import type { Holding } from './investments.ts';
 
 const nameKey = (name: string) => name.trim().toLowerCase();
@@ -62,8 +63,9 @@ export interface InstitutionGroup {
   /** In use now. Archived accounts are left out, as they are everywhere else. */
   accounts: Account[];
   holdings: Holding[];
-  /** Without loans, which have their own total. */
+  /** Without cards and loans, which have their own totals. */
   accountsMinor: number;
+  cardsMinor: number;
   loansMinor: number;
   investmentsMinor: number;
   totalMinor: number;
@@ -92,17 +94,20 @@ export function groupByInstitution(
     const own = active.filter((a) => a.institutionId === institution.id);
     const held = holdings.filter((h) => h.investment.institutionId === institution.id);
     const totalOf = (list: Account[]) => list.reduce((sum, a) => sum + (balances[a.id] ?? 0), 0);
-    const accountsMinor = totalOf(own.filter((a) => a.type !== 'loan'));
-    const loansMinor = totalOf(own.filter((a) => a.type === 'loan'));
+    const split = splitAccounts(own);
+    const accountsMinor = totalOf(split.accounts);
+    const cardsMinor = totalOf(split.cards);
+    const loansMinor = totalOf(split.loans);
     const investmentsMinor = held.reduce((sum, h) => sum + h.valueMinor, 0);
     return {
       institution,
       accounts: own,
       holdings: held,
       accountsMinor,
+      cardsMinor,
       loansMinor,
       investmentsMinor,
-      totalMinor: accountsMinor + loansMinor + investmentsMinor,
+      totalMinor: accountsMinor + cardsMinor + loansMinor + investmentsMinor,
     };
   });
 
@@ -117,18 +122,15 @@ export function groupByInstitution(
 
 const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** "2 accounts · 1 loan · 1 deposit · 1 investment", or empty. */
+/** "2 accounts · 1 card · 1 loan · 1 deposit · 1 investment", or empty. */
 export function describeContents(
   accounts: Array<Pick<Account, 'type'>>,
   investments: Investment[],
 ): string {
-  const loans = accounts.filter((a) => a.type === 'loan').length;
-  const accountCount = accounts.length - loans;
   const deposits = investments.filter((i) => i.kind === 'fixed_deposit').length;
   const others = investments.length - deposits;
   return [
-    accountCount > 0 && counted(accountCount, 'account', 'accounts'),
-    loans > 0 && counted(loans, 'loan', 'loans'),
+    ...countAccounts(accounts),
     deposits > 0 && counted(deposits, 'deposit', 'deposits'),
     others > 0 && counted(others, 'investment', 'investments'),
   ]

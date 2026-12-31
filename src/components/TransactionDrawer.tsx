@@ -26,6 +26,7 @@ import {
   type TransactionDraft,
   type TransactionType,
 } from '../types';
+import { accountFieldLabel } from '../lib/accountGroups';
 import { shiftIsoDate, toLocalIsoDate } from '../lib/dates';
 import {
   accountDirection,
@@ -48,6 +49,7 @@ import {
   scaledToInputString,
   type TradeField,
 } from '../lib/units';
+import { AccountOptions } from './AccountOptions';
 import { planText } from './CreditDetailsSheet';
 import { useLeaveFor } from './DetailParts';
 import { ChipPicker } from './ChipPicker';
@@ -443,11 +445,7 @@ export function TransactionDrawer({
     accounts.some((a) => a.id === initialDraft.accountId && a.type === 'card');
   const plan = isSavedOnCard && draft.id ? planFor(draft.id) : undefined;
 
-  const accountOptions = offeredAccounts.map((acc) => (
-    <option key={acc.id} value={acc.id}>
-      {acc.name}
-    </option>
-  ));
+  const accountOptions = <AccountOptions accounts={offeredAccounts} />;
 
   return (
     <Sheet
@@ -726,7 +724,7 @@ export function TransactionDrawer({
         )}
 
         <Field
-          label={draft.type === 'transfer' ? 'From account' : 'Account'}
+          label={draft.type === 'transfer' ? 'From account' : accountFieldLabel(offeredAccounts)}
           error={errors.account}
           hint={
             mode === 'create' && account && availableMinor !== undefined

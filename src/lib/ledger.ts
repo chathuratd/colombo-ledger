@@ -28,6 +28,8 @@ export interface NetWorthSummary {
   totalMinor: number;
   assetsMinor: number;
   liabilitiesMinor: number;
+  /** The cards' part of the total: below zero by what is owed on them. */
+  cardsMinor: number;
   /** Below zero by what is still owed. */
   loansMinor: number;
 }
@@ -77,10 +79,12 @@ export function computeNetWorth(
 ): NetWorthSummary {
   let assetsMinor = 0;
   let liabilitiesMinor = 0;
+  let cardsMinor = 0;
   let loansMinor = 0;
 
   for (const account of accounts) {
     const balance = balances[account.id] ?? 0;
+    if (account.type === 'card') cardsMinor += balance;
     if (account.type === 'loan') {
       loansMinor += balance;
     } else if (balance >= 0) {
@@ -94,6 +98,7 @@ export function computeNetWorth(
     totalMinor: assetsMinor + liabilitiesMinor,
     assetsMinor,
     liabilitiesMinor,
+    cardsMinor,
     loansMinor,
   };
 }
@@ -335,7 +340,7 @@ export function validateAccountDraft(
 ): AccountValidationResult {
   const errors: AccountValidationResult['errors'] = {};
   if (!draft.name.trim()) {
-    errors.name = 'Enter an account name.';
+    errors.name = draft.type === 'card' || draft.type === 'loan' ? 'Enter a name.' : 'Enter an account name.';
   }
 
   const input = draft.openingBalanceInput.trim() === '' ? '0' : draft.openingBalanceInput;

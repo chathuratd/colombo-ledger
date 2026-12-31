@@ -4,11 +4,13 @@ import {
   ACCOUNT_TYPE_LABELS,
   INVESTMENT_KIND_LABELS,
   type Account,
+  type AccountType,
   type CurrencyCode,
   type Institution,
   type Investment,
   type Transaction,
 } from '../types';
+import { ACCOUNT_GROUP_LABELS, splitAccounts } from '../lib/accountGroups';
 import {
   describeContents,
   findInstitutionByName,
@@ -104,7 +106,7 @@ export function InstitutionsView({
   onRename: (institution: Institution, name: string) => Promise<boolean>;
   onDelete: (institution: Institution) => void;
   onLink: (item: Linkable, institutionId: string) => Promise<boolean>;
-  onAddAccount: (institutionId: string) => void;
+  onAddAccount: (institutionId: string, type?: AccountType) => void;
   onAddInvestment: (institutionId: string) => void;
   accountHandlers: AccountHandlers;
   investmentHandlers: InvestmentHandlers;
@@ -143,7 +145,7 @@ export function InstitutionsView({
           canTrade={canTrade}
           onRename={() => openSheet({ kind: 'name', institution: group.institution })}
           onDelete={() => remove(group.institution)}
-          onAddAccount={() => onAddAccount(group.institution.id)}
+          onAddAccount={(type) => onAddAccount(group.institution.id, type)}
           onAddInvestment={() => onAddInvestment(group.institution.id)}
           accountHandlers={accountHandlers}
           investmentHandlers={investmentHandlers}
@@ -367,16 +369,23 @@ function BankPage({
   canTrade: boolean;
   onRename: () => void;
   onDelete: () => void;
-  onAddAccount: () => void;
+  onAddAccount: (type?: AccountType) => void;
   onAddInvestment: () => void;
   accountHandlers: AccountHandlers;
   investmentHandlers: InvestmentHandlers;
 }) {
-  const { institution, accounts, holdings, accountsMinor, loansMinor, investmentsMinor, totalMinor } = group;
-  const hasLoans = accounts.some((a) => a.type === 'loan');
+  const { institution, accounts, holdings, accountsMinor, cardsMinor, loansMinor, investmentsMinor, totalMinor } = group;
+  const split = splitAccounts(accounts);
+  // The form for a new account can make a card too, so an empty card list isn't needed.
+  const lists = [
+    { kind: 'accounts' as const, add: 'account', type: undefined },
+    ...(split.cards.length > 0 ? [{ kind: 'cards' as const, add: 'card', type: 'card' as const }] : []),
+    ...(split.loans.length > 0 ? [{ kind: 'loans' as const, add: 'loan', type: 'loan' as const }] : []),
+  ];
   const parts = [
-    { label: 'Accounts', minor: accountsMinor, show: accounts.some((a) => a.type !== 'loan') },
-    { label: 'Loans', minor: loansMinor, show: hasLoans },
+    { label: 'Accounts', minor: accountsMinor, show: split.accounts.length > 0 },
+    { label: 'Cards', minor: cardsMinor, show: split.cards.length > 0 },
+    { label: 'Loans', minor: loansMinor, show: split.loans.length > 0 },
     { label: 'Investments', minor: investmentsMinor, show: holdings.length > 0 },
   ].filter((part) => part.show);
 
@@ -417,44 +426,48 @@ function BankPage({
         )}
       </section>
 
-      <section aria-labelledby="bank-accounts-heading">
-        <SectionBar
-          id="bank-accounts-heading"
-          title={hasLoans ? 'Accounts and loans' : 'Accounts'}
-          action={
-            <button type="button" onClick={onAddAccount} className={btnSoft}>
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              <span>
-                Add<span className="sr-only sm:not-sr-only"> account</span>
-              </span>
-            </button>
-          }
-        />
-        {accounts.length > 0 ? (
-          <ul className={`${card} divide-y divide-rule overflow-hidden`}>
-            {accounts.map((account) => (
-              <AccountRow
-                key={account.id}
-                account={account}
-                balanceMinor={balances[account.id] ?? 0}
-                laterMinor={laterBalances[account.id] ?? balances[account.id] ?? 0}
-                entryCount={countTransactionsForAccount(transactions, account.id)}
-                card={credit.cards[account.id]}
-                loan={credit.loans[account.id]}
-                currency={currency}
-                onOpen={() => accountHandlers.onOpenAccount(account)}
-                actions={[
-                  { label: 'Correct balance', icon: Scale, onSelect: () => accountHandlers.onCorrectBalance(account) },
-                  { label: 'Edit', icon: Pencil, onSelect: () => accountHandlers.onEditAccount(account) },
-                  { label: 'Archive', icon: Archive, onSelect: () => accountHandlers.onArchiveAccount(account) },
-                ]}
-              />
-            ))}
-          </ul>
-        ) : (
-          <p className={`${card} p-4 text-sm text-ink-muted`}>No accounts or cards here.</p>
-        )}
-      </section>
+      {lists.map(({ kind, add, type }) => (
+        <section key={kind} aria-labelledby={`bank-${kind}-heading`}>
+          <SectionBar
+            id={`bank-${kind}-heading`}
+            title={ACCOUNT_GROUP_LABELS[kind]}
+            action={
+              <button type="button" onClick={() => onAddAccount(type)} className={btnSoft}>
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                <span>
+                  Add<span className="sr-only sm:not-sr-only"> {add}</span>
+                </span>
+              </button>
+            }
+          />
+          {split[kind].length > 0 ? (
+            <ul className={`${card} divide-y divide-rule overflow-hidden`}>
+              {split[kind].map((account) => (
+                <AccountRow
+                  key={account.id}
+                  account={account}
+                  balanceMinor={balances[account.id] ?? 0}
+                  laterMinor={laterBalances[account.id] ?? balances[account.id] ?? 0}
+                  entryCount={countTransactionsForAccount(transactions, account.id)}
+                  card={credit.cards[account.id]}
+                  loan={credit.loans[account.id]}
+                  currency={currency}
+                  onOpen={() => accountHandlers.onOpenAccount(account)}
+                  actions={[
+                    { label: 'Correct balance', icon: Scale, onSelect: () => accountHandlers.onCorrectBalance(account) },
+                    { label: 'Edit', icon: Pencil, onSelect: () => accountHandlers.onEditAccount(account) },
+                    { label: 'Archive', icon: Archive, onSelect: () => accountHandlers.onArchiveAccount(account) },
+                  ]}
+                />
+              ))}
+            </ul>
+          ) : (
+            <p className={`${card} p-4 text-sm text-ink-muted`}>
+              {split.cards.length > 0 ? 'No accounts here.' : 'No accounts or cards here.'}
+            </p>
+          )}
+        </section>
+      ))}
 
       <section aria-labelledby="bank-investments-heading">
         <SectionBar

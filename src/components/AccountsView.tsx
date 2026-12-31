@@ -1,5 +1,6 @@
 import { Archive, ArchiveRestore, Pencil, Plus, Scale } from 'lucide-react';
 import type { Account, CurrencyCode, Institution, Transaction } from '../types';
+import { ACCOUNT_GROUP_LABELS, netBalanceParts, splitAccounts } from '../lib/accountGroups';
 import type { Credit } from '../lib/credit';
 import { computeNetWorth, countTransactionsForAccount } from '../lib/ledger';
 import { formatMinor } from '../lib/money';
@@ -17,6 +18,7 @@ export function AccountsView({
   credit,
   currency,
   onAddAccount,
+  onAddCard,
   onAddLoan,
   onEditAccount,
   onCorrectBalance,
@@ -33,6 +35,7 @@ export function AccountsView({
   credit: Credit;
   currency: CurrencyCode;
   onAddAccount: () => void;
+  onAddCard: () => void;
   onAddLoan: () => void;
   onEditAccount: (account: Account) => void;
   onCorrectBalance: (account: Account) => void;
@@ -41,9 +44,8 @@ export function AccountsView({
   onOpenAccount: (account: Account) => void;
 }) {
   const netWorth = computeNetWorth(accounts, balances);
-  // Loans are listed on their own, because the net balance doesn't include them.
-  const active = accounts.filter((a) => !a.archived && a.type !== 'loan');
-  const loans = accounts.filter((a) => !a.archived && a.type === 'loan');
+  const { accounts: active, cards, loans } = splitAccounts(accounts.filter((a) => !a.archived));
+  const isEmpty = active.length + cards.length === 0;
   const archived = accounts.filter((a) => a.archived);
   const bankNames = Object.fromEntries(institutions.map((i) => [i.id, i.name]));
 
@@ -73,13 +75,13 @@ export function AccountsView({
     <div className={`${pageClass} max-w-[860px]`}>
       <PageHeading
         title="Accounts"
-        description="Cash, bank accounts, cards, wallets, and loans kept in sync with your ledger."
+        description="Your cash, bank accounts, and wallets, then the cards and loans you pay back."
       />
 
-      {active.length === 0 ? (
+      {isEmpty ? (
         <EmptyState
           title="No accounts added"
-          description="Create at least one cash, bank, card, or wallet account to start recording entries."
+          description="Add your cash, a bank account, a wallet, or a card to start recording entries."
           action={
             <button type="button" onClick={onAddAccount} className={btnPrimary}>
               Add first account
@@ -94,25 +96,21 @@ export function AccountsView({
               {formatMinor(netWorth.totalMinor, currency)}
             </p>
             <dl className="mt-3 pt-3 border-t border-rule grid grid-cols-2 gap-4">
-              <div className="min-w-0">
-                <dt className="text-[13px] text-ink-muted">Assets</dt>
-                <dd className="tabular-amount text-[15px] font-semibold text-ink break-words">
-                  {formatMinor(netWorth.assetsMinor, currency, { hideCurrency: true })}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="text-[13px] text-ink-muted">Cards and overdrawn</dt>
-                <dd className="tabular-amount text-[15px] font-semibold text-ink break-words">
-                  {formatMinor(netWorth.liabilitiesMinor, currency, { hideCurrency: true })}
-                </dd>
-              </div>
+              {netBalanceParts(netWorth, cards.length > 0).map((part) => (
+                <div key={part.label} className="min-w-0">
+                  <dt className="text-[13px] text-ink-muted">{part.label}</dt>
+                  <dd className="tabular-amount text-[15px] font-semibold text-ink break-words">
+                    {formatMinor(part.minor, currency, { hideCurrency: true })}
+                  </dd>
+                </div>
+              ))}
             </dl>
           </section>
 
           <section aria-labelledby="account-list-heading">
             <SectionBar
               id="account-list-heading"
-              title={`${active.length} ${active.length === 1 ? 'account' : 'accounts'}`}
+              title={ACCOUNT_GROUP_LABELS.accounts}
               action={
                 <button type="button" onClick={onAddAccount} className={btnSoft}>
                   <Plus className="w-4 h-4" aria-hidden="true" />
@@ -120,22 +118,56 @@ export function AccountsView({
                 </button>
               }
             />
-            <ul className={`${card} divide-y divide-rule overflow-hidden`}>
-              {active.map((account) => renderRow(account, accountActions(account)))}
-            </ul>
-            <p className="px-1 pt-2.5 text-[13px] text-ink-muted">
-              Choose an account to see its entries
-              {active.some((a) => a.type === 'card') ? ', or a card to see what’s due and its installments.' : '.'}
-            </p>
+            {active.length > 0 ? (
+              <>
+                <ul className={`${card} divide-y divide-rule overflow-hidden`}>
+                  {active.map((account) => renderRow(account, accountActions(account)))}
+                </ul>
+                <p className="px-1 pt-2.5 text-[13px] text-ink-muted">
+                  Choose an account to see its entries.
+                </p>
+              </>
+            ) : (
+              <p className={`${card} p-4 text-sm text-ink-muted`}>
+                Add the bank account, cash, or wallet you pay from.
+              </p>
+            )}
+          </section>
+
+          <section aria-labelledby="card-list-heading">
+            <SectionBar
+              id="card-list-heading"
+              title={ACCOUNT_GROUP_LABELS.cards}
+              action={
+                <button type="button" onClick={onAddCard} className={btnSoft}>
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  Add card
+                </button>
+              }
+            />
+            {cards.length > 0 ? (
+              <>
+                <ul className={`${card} divide-y divide-rule overflow-hidden`}>
+                  {cards.map((account) => renderRow(account, accountActions(account)))}
+                </ul>
+                <p className="px-1 pt-2.5 text-[13px] text-ink-muted">
+                  What you owe on them is taken off your net balance.
+                </p>
+              </>
+            ) : (
+              <p className={`${card} p-4 text-sm text-ink-muted`}>
+                Add one to see what you owe, what you can still spend, and when to pay.
+              </p>
+            )}
           </section>
         </>
       )}
 
-      {(active.length > 0 || loans.length > 0) && (
+      {(!isEmpty || loans.length > 0) && (
         <section aria-labelledby="loan-list-heading">
           <SectionBar
             id="loan-list-heading"
-            title="Loans and leases"
+            title={ACCOUNT_GROUP_LABELS.loans}
             action={
               <button type="button" onClick={onAddLoan} className={btnSoft}>
                 <Plus className="w-4 h-4" aria-hidden="true" />

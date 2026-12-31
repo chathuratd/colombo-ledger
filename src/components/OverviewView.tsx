@@ -35,6 +35,7 @@ import type { OwedSummary } from '../lib/owed';
 import { computeBudgetProgress, getDueRecurringRules } from '../lib/planning';
 import { computeSafeToSpend } from '../lib/safeToSpend';
 import { creditDue, type Credit } from '../lib/credit';
+import { ACCOUNT_GROUP_LABELS, countAccounts, groupAccounts, netBalanceParts } from '../lib/accountGroups';
 import { AccountBadge } from './AccountIcon';
 import { BanksCard } from './BanksCard';
 import { DayGroupList } from './DayGroupList';
@@ -159,6 +160,11 @@ export function OverviewView({
   /** The ones in the net balance. */
   const ownAccounts = activeAccounts.filter((a) => a.type !== 'loan');
   const hasLoans = accounts.some((a) => a.type === 'loan' && (!a.archived || balances[a.id]));
+  const groups = groupAccounts(activeAccounts);
+  const accountLists =
+    groups.length > 0
+      ? groups
+      : [{ kind: 'accounts' as const, label: ACCOUNT_GROUP_LABELS.accounts, accounts: [] }];
   const personMap = Object.fromEntries(people.map((p) => [p.id, p]));
   const investmentMap = Object.fromEntries(investments.map((i) => [i.id, i]));
   const accountMap = Object.fromEntries(accounts.map((a) => [a.id, a]));
@@ -279,7 +285,7 @@ export function OverviewView({
                 onClick={onManageAccounts}
                 className="min-h-12 pl-3 -mr-2 inline-flex items-center gap-0.5 text-sm font-semibold text-hero-ink whitespace-nowrap rounded-full"
               >
-                {ownAccounts.length} {ownAccounts.length === 1 ? 'account' : 'accounts'}
+                {countAccounts(ownAccounts).join(', ') || '0 accounts'}
                 <ChevronRight className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
@@ -289,20 +295,16 @@ export function OverviewView({
             >
               {formatMinor(netWorth.totalMinor, currency)}
             </p>
-            {netWorth.liabilitiesMinor < 0 && (
+            {(netWorth.liabilitiesMinor < 0 || netWorth.cardsMinor !== 0) && (
               <dl className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[13px] text-hero-muted">
-                <div className="flex gap-1.5">
-                  <dt>Assets</dt>
-                  <dd className="tabular-nums font-medium text-hero-ink">
-                    {formatMinor(netWorth.assetsMinor, currency, { hideCurrency: true })}
-                  </dd>
-                </div>
-                <div className="flex gap-1.5">
-                  <dt>Cards</dt>
-                  <dd className="tabular-nums font-medium text-hero-ink">
-                    {formatMinor(netWorth.liabilitiesMinor, currency, { hideCurrency: true })}
-                  </dd>
-                </div>
+                {netBalanceParts(netWorth, netWorth.cardsMinor !== 0).map((part) => (
+                  <div key={part.label} className="flex gap-1.5">
+                    <dt>{part.label}</dt>
+                    <dd className="tabular-nums font-medium text-hero-ink">
+                      {formatMinor(part.minor, currency, { hideCurrency: true })}
+                    </dd>
+                  </div>
+                ))}
               </dl>
             )}
             {activeAccounts.length > 0 && (
@@ -496,66 +498,73 @@ export function OverviewView({
           </section>
         </div>
 
-        <aside aria-label="Banks, accounts, investments, money owed, and budgets" className="min-w-0 space-y-4 lg:sticky lg:top-10">
+        <aside aria-label="Banks, accounts, cards, investments, money owed, and budgets" className="min-w-0 space-y-4 lg:sticky lg:top-10">
           {dueCards && <div className="hidden lg:block">{dueCards}</div>}
           <div className="hidden lg:block empty:hidden">{banksCard}</div>
 
-          <section aria-labelledby="accounts-rail-heading" className={`${card} overflow-hidden`}>
-            <div className="flex items-center justify-between gap-2 pl-4 sm:pl-5 pr-4 pt-2">
-              <h2 id="accounts-rail-heading" className="text-base font-semibold text-ink">
-                Accounts
-              </h2>
-              <button type="button" onClick={onManageAccounts} className={cardLink}>
-                Manage
-              </button>
-            </div>
-            {activeAccounts.length === 0 ? (
-              <div className="px-4 sm:px-5 pb-5 space-y-3">
-                <p className="text-sm text-ink-muted">
-                  Add a cash wallet, bank account, card, or digital wallet to track balances.
-                </p>
-                <button type="button" onClick={onManageAccounts} className={`${btnSecondary} w-full`}>
-                  Create account
+          {accountLists.map(({ kind, label, accounts: list }) => (
+            <section key={kind} aria-labelledby={`${kind}-rail-heading`} className={`${card} overflow-hidden`}>
+              <div className="flex items-center justify-between gap-2 pl-4 sm:pl-5 pr-4 pt-2">
+                <h2 id={`${kind}-rail-heading`} className="text-base font-semibold text-ink">
+                  {label}
+                </h2>
+                <button
+                  type="button"
+                  onClick={onManageAccounts}
+                  aria-label={`Manage ${label.toLowerCase()}`}
+                  className={cardLink}
+                >
+                  Manage
                 </button>
               </div>
-            ) : (
-              <ul className="pb-1.5">
-                {activeAccounts.map((account) => {
-                  const balance = balances[account.id] ?? 0;
-                  const card = credit.cards[account.id];
-                  const loan = credit.loans[account.id];
-                  const [note] = creditSummary({ card, loan }, currency);
-                  return (
-                    <li key={account.id}>
-                      <button
-                        type="button"
-                        onClick={() => onOpenAccount(account)}
-                        aria-label={`${account.name}, ${formatMinor(balance, currency)}.${note ? ` ${note}.` : ''} ${card || loan ? 'See details' : 'View history'}`}
-                        className="w-full min-h-14 px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-subtle/60 active:bg-subtle transition-colors"
-                      >
-                        <AccountBadge account={account} className="size-9" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-[15px] font-medium text-ink break-words">
-                            {account.name}
-                          </span>
-                          <span className="block text-[13px] text-ink-muted">
-                            {note ?? ACCOUNT_TYPE_LABELS[account.type]}
-                          </span>
-                        </span>
-                        <span
-                          className={`tabular-amount text-[15px] font-semibold shrink-0 ${
-                            balance < 0 ? 'text-expense' : 'text-ink'
-                          }`}
+              {list.length === 0 ? (
+                <div className="px-4 sm:px-5 pb-5 space-y-3">
+                  <p className="text-sm text-ink-muted">
+                    Add a cash wallet, bank account, card, or digital wallet to track balances.
+                  </p>
+                  <button type="button" onClick={onManageAccounts} className={`${btnSecondary} w-full`}>
+                    Create account
+                  </button>
+                </div>
+              ) : (
+                <ul className="pb-1.5">
+                  {list.map((account) => {
+                    const balance = balances[account.id] ?? 0;
+                    const card = credit.cards[account.id];
+                    const loan = credit.loans[account.id];
+                    const [note] = creditSummary({ card, loan }, currency);
+                    return (
+                      <li key={account.id}>
+                        <button
+                          type="button"
+                          onClick={() => onOpenAccount(account)}
+                          aria-label={`${account.name}, ${formatMinor(balance, currency)}.${note ? ` ${note}.` : ''} ${card || loan ? 'See details' : 'View history'}`}
+                          className="w-full min-h-14 px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-subtle/60 active:bg-subtle transition-colors"
                         >
-                          {formatMinor(balance, currency, { hideCurrency: true })}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
+                          <AccountBadge account={account} className="size-9" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-[15px] font-medium text-ink break-words">
+                              {account.name}
+                            </span>
+                            <span className="block text-[13px] text-ink-muted">
+                              {note ?? ACCOUNT_TYPE_LABELS[account.type]}
+                            </span>
+                          </span>
+                          <span
+                            className={`tabular-amount text-[15px] font-semibold shrink-0 ${
+                              balance < 0 ? 'text-expense' : 'text-ink'
+                            }`}
+                          >
+                            {formatMinor(balance, currency, { hideCurrency: true })}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          ))}
 
           {portfolio.open.length > 0 && (
             <section aria-labelledby="investments-rail-heading" className={`${card} overflow-hidden`}>
