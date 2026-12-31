@@ -68,6 +68,7 @@ import {
   type LedgerSnapshot,
 } from './lib/db';
 import { accountColorOf, nextAccountColor } from './lib/accountColors';
+import { accountNoun } from './lib/accountGroups';
 import { formatMonthName, toLocalIsoDate, toMonthKey } from './lib/dates';
 import {
   chargeIdsOf,
@@ -105,7 +106,7 @@ import {
   type InvestmentUpdate,
 } from './lib/investments';
 import { computeAccountBalances, countTransactionsForAccount } from './lib/ledger';
-import type { BalanceFor } from './lib/lowBalance';
+import { hasOwnMoney, type BalanceFor } from './lib/lowBalance';
 import { formatMinor, minorToInputString } from './lib/money';
 import { parseHash } from './lib/navigation';
 import { computeOwedSummary } from './lib/owed';
@@ -1852,21 +1853,22 @@ export default function App({
   /** Why Plan still needs the account, or an empty string. */
   const describeAccountUse = useCallback(
     (id: string): string => {
+      const noun = accountNoun(accounts.find((a) => a.id === id) ?? { type: 'bank' });
       const bill = recurring.find((r) => r.accountId === id || r.toAccountId === id);
       if (bill) {
-        return `The bill “${bill.title}” uses this account. Change or delete it under Plan first.`;
+        return `The bill “${bill.title}” uses this ${noun}. Change or delete it under Plan first.`;
       }
       const goal = goals.find((g) => g.accountId === id);
       if (goal) {
-        return `The goal “${goal.name}” uses this account. Change or delete it under Plan first.`;
+        return `The goal “${goal.name}” uses this ${noun}. Change or delete it under Plan first.`;
       }
       const deposit = investments.find((i) => i.maturityAccountId === id);
       if (deposit) {
-        return `The deposit “${deposit.name}” is paid into this account. Edit the deposit first.`;
+        return `The deposit “${deposit.name}” is paid into this ${noun}. Edit the deposit first.`;
       }
       return '';
     },
-    [recurring, goals, investments],
+    [accounts, recurring, goals, investments],
   );
 
   const handleArchiveAccount = useCallback(
@@ -1878,7 +1880,9 @@ export default function App({
         );
         const problem =
           balance !== 0
-            ? `${account.name} still has ${formatMinor(balance, settings.currency)}. Transfer it to another account, or correct the balance to 0, then archive it.`
+            ? balance < 0 && !hasOwnMoney(account)
+              ? `You still owe ${formatMinor(-balance, settings.currency)} on ${account.name}. Pay it, or correct the balance to 0, then archive it.`
+              : `${account.name} still has ${formatMinor(balance, settings.currency)}. Transfer it to another account, or correct the balance to 0, then archive it.`
             : hasLater
               ? `${account.name} has entries dated later. Archive it once they’ve happened, or delete them.`
               : describeAccountUse(account.id);
@@ -1910,7 +1914,7 @@ export default function App({
       const existing = accounts.find((a) => a.id === id);
       if (!existing) return;
       if (countTransactionsForAccount(transactions, id) > 0) {
-        setActionError('Delete or reassign linked transactions before deleting this account.');
+        setActionError(`Delete or reassign linked transactions before deleting this ${accountNoun(existing)}.`);
         return;
       }
       const inUse = describeAccountUse(id);
@@ -1926,7 +1930,7 @@ export default function App({
         setAccountDrawerOpen(false);
         showUndo({
           id: createId('undo'),
-          label: `Deleted account “${existing.name}”`,
+          label: `Deleted ${accountNoun(existing)} “${existing.name}”`,
           kind: 'delete-account',
           previousAccount: existing,
         });
@@ -2752,6 +2756,7 @@ export default function App({
           currency={settings.currency}
           credit={credit}
           onAddAccount={() => handleOpenNewAccount()}
+          onAddCard={() => handleOpenNewAccount('', 'card')}
           onAddLoan={() => handleOpenNewAccount('', 'loan')}
           {...accountHandlers}
           onUnarchiveAccount={(account) => void handleArchiveAccount(account, false)}

@@ -33,6 +33,7 @@ import {
   scaledToInputString,
   valueOfUnits,
 } from '../lib/units';
+import { AccountOptions } from './AccountOptions';
 import { ChipPicker } from './ChipPicker';
 import { GainText } from './InvestmentParts';
 import { amountPlaceholder, SheetActions, type PlanSheetProps } from './PlanSheets';
@@ -583,11 +584,7 @@ export function InvestmentSheet({
                     onChange={(e) => update({ maturityAccountId: e.target.value })}
                   >
                     <option value="">Ask me</option>
-                    {payoutAccounts.map((account) => (
-                      <option key={account.id} value={account.id}>
-                        {account.name}
-                      </option>
-                    ))}
+                    <AccountOptions accounts={payoutAccounts} />
                   </select>
                 )}
               </Field>

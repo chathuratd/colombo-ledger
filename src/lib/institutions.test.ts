@@ -49,11 +49,11 @@ describe('one list of institutions', () => {
   it('adds up everything held at each one, largest first', () => {
     const { groups, unlinkedAccounts, unlinkedHoldings } = groupByInstitution([EMPTY, NDB, HNB], ACCOUNTS, holdings, BALANCES);
     assert.deepEqual(
-      groups.map((g) => [g.institution.name, g.accountsMinor, g.investmentsMinor, g.totalMinor]),
+      groups.map((g) => [g.institution.name, g.accountsMinor, g.cardsMinor, g.investmentsMinor, g.totalMinor]),
       [
-        ['HNB', 8_000_000, 10_000_000, 18_000_000],
-        ['NDB', 0, 550_000, 550_000],
-        ['CAL', 0, 0, 0],
+        ['HNB', 10_000_000, -2_000_000, 10_000_000, 18_000_000],
+        ['NDB', 0, 0, 550_000, 550_000],
+        ['CAL', 0, 0, 0, 0],
       ],
     );
     // Cash can't be with a bank, so it isn't offered. A bank deleted elsewhere counts as none.
@@ -68,7 +68,7 @@ describe('one list of institutions', () => {
   it('finds names whatever the capitals, and says what is inside', () => {
     assert.equal(findInstitutionByName([HNB, NDB], ' hnb ')?.id, 'hnb');
     assert.equal(findInstitutionByName([HNB], 'NDB'), undefined);
-    assert.equal(describeContents([{ type: 'bank' }, { type: 'card' }, { type: 'loan' }], INVESTMENTS), '2 accounts · 1 loan · 1 deposit · 2 investments');
+    assert.equal(describeContents([{ type: 'bank' }, { type: 'card' }, { type: 'loan' }], INVESTMENTS), '1 account · 1 card · 1 loan · 1 deposit · 2 investments');
     assert.equal(describeContents([], []), '');
     for (const [name, initials] of [['HNB', 'HNB'], ['Sampath Bank', 'SB'], ['commercial', 'C'], ['Bank of Ceylon', 'BO'], ['  NDB Wealth ', 'NW']]) {
       assert.equal(initialsOf(name), initials, name);

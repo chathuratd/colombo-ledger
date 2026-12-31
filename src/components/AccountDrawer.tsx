@@ -13,6 +13,7 @@ import {
   type Institution,
 } from '../types';
 import { ACCOUNT_COLORS, accountColorVar } from '../lib/accountColors';
+import { accountNoun } from '../lib/accountGroups';
 import { readCreditDraft, type CreditDetails, type CreditErrors } from '../lib/creditDraft';
 import { validateAccountDraft } from '../lib/ledger';
 import { AccountIcon } from './AccountIcon';
@@ -114,6 +115,9 @@ export function AccountDrawer({
 
   const canDelete = mode === 'edit' && draft.id && onDelete;
   const isLoan = draft.type === 'loan';
+  const isCard = draft.type === 'card';
+  // Add card and Add loan have already said what it is.
+  const picksType = !isLoan && !(mode === 'create' && initialDraft.type === 'card');
   const updateCredit = (patch: Partial<CreditDraft>) => {
     setDraft((prev) => ({ ...prev, credit: { ...prev.credit, ...patch } }));
     setCreditErrors((prev) => {
@@ -232,7 +236,7 @@ export function AccountDrawer({
       isDirty={!submitting && JSON.stringify(draft) !== JSON.stringify(initialDraft)}
       variant="side"
       widthClass="md:max-w-[420px]"
-      title={`${mode === 'edit' ? 'Edit' : 'Add'} ${isLoan ? 'loan or lease' : 'account'}`}
+      title={`${mode === 'edit' ? 'Edit' : 'Add'} ${isLoan ? 'loan or lease' : isCard ? 'credit card' : 'account'}`}
       closeLabel="Close account form"
       initialFocusRef={mode === 'create' ? nameRef : undefined}
       onSubmit={() => void handleSubmit()}
@@ -254,14 +258,14 @@ export function AccountDrawer({
             </button>
           )}
           <button type="submit" disabled={submitting} className={`${btnPrimary} flex-1`}>
-            {isLoan ? 'Save loan' : mode === 'edit' ? 'Save account' : 'Create account'}
+            {isLoan ? 'Save loan' : isCard ? 'Save card' : mode === 'edit' ? 'Save account' : 'Create account'}
           </button>
         </>
       }
     >
       {errorMessage && <FieldError>{errorMessage}</FieldError>}
 
-      <Field label={isLoan ? 'Name' : 'Account name'} error={errors.name}>
+      <Field label={isLoan ? 'Name' : isCard ? 'Card name' : 'Account name'} error={errors.name}>
         {(control) => (
           <input
             {...control}
@@ -273,12 +277,12 @@ export function AccountDrawer({
               setDraft({ ...draft, name: e.target.value });
               if (errors.name) setErrors({ ...errors, name: undefined });
             }}
-            placeholder={isLoan ? 'e.g. Car lease' : 'e.g. HNB Savings'}
+            placeholder={isLoan ? 'e.g. Car lease' : isCard ? 'e.g. HNB Visa' : 'e.g. HNB Savings'}
           />
         )}
       </Field>
 
-      {!isLoan && <div className="space-y-1.5" role="group" aria-label="Account type">
+      {picksType && <div className="space-y-1.5" role="group" aria-label="Account type">
         <p className="text-[13px] font-semibold text-ink-secondary">Type</p>
         <div className="grid grid-cols-4 gap-2">
           {(['cash', 'bank', 'card', 'wallet'] as AccountType[]).map((type) => {
@@ -333,7 +337,7 @@ export function AccountDrawer({
         </Field>
       )}
       {isLoan && loanFields}
-      {draft.type === 'card' && cardFields}
+      {isCard && cardFields}
 
       {accountSupportsInstitution(draft.type) && (
         <ChipPicker
@@ -379,14 +383,18 @@ export function AccountDrawer({
           })}
         </div>
         <p className="text-[13px] text-ink-muted leading-snug">
-          Entries from this account carry a thin strip in this color.
+          Entries {isCard ? 'on this card' : `from this ${isLoan ? 'loan' : 'account'}`} carry a thin strip in this color.
         </p>
       </div>
 
       {!isLoan && <Field
         label={`Opening balance (${CURRENCIES[currency].code})`}
         error={errors.openingBalance}
-        hint="For money you owe on a card, put a minus in front, e.g. -12400."
+        hint={
+          isCard
+            ? 'Put a minus in front of what you owe, e.g. -12400.'
+            : 'If it’s overdrawn, put a minus in front, e.g. -12400.'
+        }
       >
         {(control) => (
           <SignedAmountInput
@@ -416,7 +424,7 @@ export function AccountDrawer({
 
       {mode === 'edit' && linkedTransactionCount > 0 && (
         <p className="text-sm text-ink-muted bg-subtle p-3.5 rounded-2xl leading-relaxed">
-          This {isLoan ? 'loan' : 'account'} has {linkedTransactionCount}{' '}
+          This {accountNoun(draft)} has {linkedTransactionCount}{' '}
           {linkedTransactionCount === 1 ? 'linked entry' : 'linked entries'}, so it can’t be deleted.
           If you no longer use it, archive it from the Accounts page. Its entries stay.
         </p>

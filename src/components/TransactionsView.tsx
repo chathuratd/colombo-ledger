@@ -12,12 +12,14 @@ import type {
   TransactionFilters,
   TransactionType,
 } from '../types';
+import { accountFieldLabel } from '../lib/accountGroups';
 import { formatMonthLabel } from '../lib/dates';
 import { filterAndSortTransactions, groupTransactionsByDay } from '../lib/ledger';
 import { formatMinor } from '../lib/money';
 import type { Holding } from '../lib/investments';
 import { describeOwedBalance } from '../lib/owedText';
 import { formatUnits } from '../lib/units';
+import { AccountOptions } from './AccountOptions';
 import { DayGroupList } from './DayGroupList';
 import { EmptyState } from './FeedbackStates';
 import { Sheet } from './Sheet';
@@ -193,7 +195,7 @@ export function TransactionsView({
           </select>
         )}
       </Field>
-      <Field label="Account">
+      <Field label={accountFieldLabel(accounts)}>
         {(control) => (
           <select
             {...control}
@@ -201,12 +203,7 @@ export function TransactionsView({
             onChange={(e) => applyFilters({ accountId: e.target.value })}
           >
             <option value="all">All accounts</option>
-            {accounts.map((acc) => (
-              <option key={acc.id} value={acc.id}>
-                {acc.name}
-                {acc.archived ? ' (archived)' : ''}
-              </option>
-            ))}
+            <AccountOptions accounts={accounts} markArchived />
           </select>
         )}
       </Field>

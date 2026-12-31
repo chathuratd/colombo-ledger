@@ -24,7 +24,8 @@ interface Line {
   valueOf: (point: WorthPoint) => number;
 }
 
-const ACCOUNTS: Line = { label: 'Accounts', color: 'var(--chart-accounts)', width: 2, valueOf: (p) => p.accountsMinor };
+/** The same figure as on Home, so what is owed on cards is already off it. */
+const ACCOUNTS: Line = { label: 'Net balance', color: 'var(--chart-accounts)', width: 2, valueOf: (p) => p.accountsMinor };
 const INVESTMENTS: Line = {
   label: 'Investments',
   color: 'var(--chart-investments)',

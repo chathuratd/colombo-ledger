@@ -35,6 +35,7 @@ import {
   type ThemeMode,
   type Transaction,
 } from '../types';
+import { countAccounts } from '../lib/accountGroups';
 import { formatShortDate, toLocalIsoDate } from '../lib/dates';
 import { formatMinor } from '../lib/money';
 import {
@@ -487,7 +488,6 @@ export function SettingsView({
   const csvInputRef = useRef<HTMLInputElement>(null);
   const jsonInputRef = useRef<HTMLInputElement>(null);
 
-  const activeAccountCount = accounts.filter((a) => !a.archived).length;
   const visibleCategories = categories.filter((c) => c.kind === listKind);
 
   const openCategory = (category?: Category) =>
@@ -639,8 +639,8 @@ export function SettingsView({
       <section aria-label="Accounts and banks" className={`md:hidden ${card} divide-y divide-rule overflow-hidden`}>
         <SettingsRow
           icon={Wallet}
-          title="Accounts"
-          description={`${activeAccountCount} ${activeAccountCount === 1 ? 'account' : 'accounts'}`}
+          title="Accounts and cards"
+          description={countAccounts(accounts.filter((a) => !a.archived)).join(', ') || 'None yet'}
           onClick={onManageAccounts}
         />
         <SettingsRow
