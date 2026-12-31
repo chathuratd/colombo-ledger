@@ -1,4 +1,4 @@
-import { Banknote, CreditCard, Landmark, Smartphone } from 'lucide-react';
+import { Banknote, CreditCard, KeyRound, Landmark, Smartphone } from 'lucide-react';
 import { accountColorOf, accountColorVar } from '../lib/accountColors';
 import type { Account, AccountType } from '../types';
 
@@ -18,6 +18,8 @@ export function AccountIcon({
       return <CreditCard className={className} aria-hidden="true" />;
     case 'wallet':
       return <Smartphone className={className} aria-hidden="true" />;
+    case 'loan':
+      return <KeyRound className={className} aria-hidden="true" />;
   }
 }
 

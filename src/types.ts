@@ -1,6 +1,6 @@
 export type CurrencyCode = 'LKR' | 'USD' | 'EUR' | 'GBP' | 'INR' | 'SGD' | 'AUD' | 'JPY';
 
-export type AccountType = 'cash' | 'bank' | 'card' | 'wallet';
+export type AccountType = 'cash' | 'bank' | 'card' | 'wallet' | 'loan';
 
 /** A bank, broker or fund company. It can hold accounts, cards, deposits and any investment. */
 export interface Institution {
@@ -68,6 +68,49 @@ export interface Account {
   archived: boolean;
   /** The bank it is with. Cash has none. */
   institutionId?: string;
+
+  /** Cards: the most that can be owed. */
+  creditLimitMinor?: number;
+  /** Cards: the day of the month the statement is made. Set together with `dueDay`, or not at all. */
+  statementDay?: number;
+  /** Cards: the day of the month to pay by. Loans: the day payments fall on. */
+  dueDay?: number;
+  /** Cards: what the bank's statement of `statementDate` said, when the app worked out something else. */
+  statementDate?: string;
+  statementMinor?: number;
+
+  /** Loans: the usual payment, interest included. */
+  paymentMinor?: number;
+  /** Loans: yearly interest in hundredths of a percent. Unset when the balance already includes it. */
+  interestRateBps?: number;
+  /** Loans: the next payment to confirm. Unset after the last one. */
+  nextDueDate?: string;
+  finalDueDate?: string;
+
+  /** Cards and loans: how long before the due date to start reminding. */
+  reminderDaysBefore?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * A card purchase paid month by month. The card owes all of it from the start; the plan says how much
+ * of that has reached a statement.
+ */
+export interface InstallmentPlan {
+  id: string;
+  accountId: string;
+  /** The purchase. Unset for a plan that was already running when it was added. */
+  transactionId?: string;
+  name: string;
+  amountMinor: number;
+  /** What the payments add up to. Anything above `amountMinor` is interest. */
+  totalMinor: number;
+  months: number;
+  /** The first payment. The others are a month apart. */
+  firstDate: string;
+  /** Paid off early: from this day on, everything that was left is due. */
+  endedOn?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -195,6 +238,18 @@ export interface TransactionDraft {
   note: string;
 }
 
+/** The card and loan fields of the account form, as typed. */
+export interface CreditDraft {
+  limit: string;
+  statementDay: string;
+  dueDay: string;
+  payment: string;
+  rate: string;
+  nextDueDate: string;
+  paymentsLeft: string;
+  reminderDays: string;
+}
+
 export interface AccountDraft {
   id?: string;
   name: string;
@@ -203,6 +258,8 @@ export interface AccountDraft {
   openingBalanceInput: string;
   institutionId: string;
   note: string;
+  /** Only used for cards and loans. */
+  credit: CreditDraft;
 }
 
 export interface TransactionFilters {
@@ -287,6 +344,8 @@ export interface UndoEntry {
     | 'update-investments'
     | 'delete-institution'
     | 'deposit-step'
+    | 'loan-payment'
+    | 'installment-plan'
     | 'change-budgets'
     | 'delete-recurring'
     | 'delete-goal'
@@ -294,6 +353,13 @@ export interface UndoEntry {
   previousTransaction?: Transaction;
   createdTransactionId?: string;
   previousAccount?: Account;
+  /** For 'loan-payment' and 'installment-plan': the account as it was saved. */
+  savedAccount?: Account;
+  /** For 'installment-plan': the plan before and after. Either can be missing. */
+  previousPlan?: InstallmentPlan;
+  savedPlan?: InstallmentPlan;
+  /** For 'installment-plan': entries that went with the old plan, to put back. */
+  previousTransactions?: Transaction[];
   previousPerson?: Person;
   previousInvestments?: Investment[];
   previousInvestmentValues?: InvestmentValue[];
@@ -383,6 +449,7 @@ export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
   bank: 'Bank',
   card: 'Card',
   wallet: 'Wallet',
+  loan: 'Loan or lease',
 };
 
 export const TRANSACTION_TYPE_LABELS: Record<TransactionType, string> = {

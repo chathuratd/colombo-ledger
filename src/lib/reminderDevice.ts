@@ -121,7 +121,7 @@ export async function readReminderPlan(): Promise<ReminderPlan | null> {
   try {
     const client = requireSupabase();
     const [choices, sent] = await Promise.all([
-      client.from(CHOICES).select('bills,deposits,budgets_near,budgets_over,send_at').maybeSingle(),
+      client.from(CHOICES).select('bills,cards,deposits,budgets_near,budgets_over,send_at').maybeSingle(),
       client.from('reminders_sent').select('key').order('sent_at', { ascending: false }).limit(RECENT_SENT),
     ]);
     if (isMissingTable(choices.error)) return null;

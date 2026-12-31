@@ -24,6 +24,20 @@ describe('Low balance warning', () => {
     assert.equal(lowBalanceText(bank, undefined, 5_00, 'LKR'), '');
   });
 
+  it('warns when a card would go over its limit, and never for a loan', () => {
+    const visa = { name: 'Visa', type: 'card' as const, creditLimitMinor: 300_000_00 };
+    const say = (balance: number, amount: number) =>
+      lowBalanceText(visa, balance, amount, 'LKR').replaceAll('\u00a0', ' ');
+    assert.equal(say(-145_000_00, 155_000_00), '');
+    assert.equal(
+      say(-145_000_00, 160_000_00),
+      'Visa only has LKR 155,000.00 left of its limit. This would go LKR 5,000.00 over.',
+    );
+    assert.match(say(-300_000_00, 1_00), /at its limit\. .*1\.00 over\.$/);
+    assert.match(say(-301_000_00, 1_000_00), /already over its limit\. .*2,000\.00 over\.$/);
+    assert.equal(lowBalanceText({ name: 'Lease', type: 'loan' }, -5, 5_00, 'LKR'), '');
+  });
+
   it('adds up the drafts of one voice note', () => {
     const accounts = ['a', 'b'].map((id) => ({ id, name: id.toUpperCase(), type: 'bank' }) as Account);
     const draft = (id: string, type: VoiceDraftItem['type'], amountInput: string, accountId = 'a', toAccountId = '') =>

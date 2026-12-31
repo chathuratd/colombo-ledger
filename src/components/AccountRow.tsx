@@ -1,6 +1,8 @@
 import { ACCOUNT_TYPE_LABELS, type Account, type CurrencyCode } from '../types';
+import type { CardInfo, LoanInfo } from '../lib/credit';
 import { formatMinor } from '../lib/money';
 import { AccountBadge } from './AccountIcon';
+import { creditSummary, LimitBar } from './CreditDetailsSheet';
 import { RowActions, type RowAction } from './RowActions';
 
 /** One account in a list, with what is in it and where it is kept. */
@@ -10,6 +12,8 @@ export function AccountRow({
   laterMinor,
   entryCount,
   bankName,
+  card,
+  loan,
   currency,
   actions,
   onOpen,
@@ -20,6 +24,9 @@ export function AccountRow({
   laterMinor: number;
   entryCount: number;
   bankName?: string;
+  /** Set when the account is one. */
+  card?: CardInfo;
+  loan?: LoanInfo;
   currency: CurrencyCode;
   actions: RowAction[];
   onOpen: () => void;
@@ -27,6 +34,7 @@ export function AccountRow({
   const plain = (minor: number) => (
     <span className="tabular-nums">{formatMinor(minor, currency, { hideCurrency: true })}</span>
   );
+  const credit = creditSummary({ card, loan }, currency);
   return (
     <li className="flex items-center pr-1">
       <button
@@ -57,9 +65,18 @@ export function AccountRow({
               .filter(Boolean)
               .join(' · ')}
           </span>
-          <span className="block text-[13px] text-ink-muted leading-snug">
-            Opened with {plain(account.openingBalanceMinor)}
-          </span>
+          {card?.account.creditLimitMinor && <LimitBar card={card} className="h-1.5 mt-2 mb-1.5" />}
+          {credit.length > 0 ? (
+            <span className="block text-[13px] text-ink-secondary leading-snug tabular-nums">
+              {credit.join(' · ')}
+            </span>
+          ) : (
+            account.type !== 'loan' && (
+              <span className="block text-[13px] text-ink-muted leading-snug">
+                Opened with {plain(account.openingBalanceMinor)}
+              </span>
+            )
+          )}
           {laterMinor !== balanceMinor && (
             <span className="block text-[13px] text-ink-muted leading-snug">
               {plain(laterMinor)} after entries dated later

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import type {
   Account,
-  AccountColor,
   AccountDraft,
   AccountType,
   AppSettings,
@@ -11,6 +10,7 @@ import type {
   Category,
   CategoryKind,
   CurrencyCode,
+  InstallmentPlan,
   Institution,
   Investment,
   InvestmentValue,
@@ -49,6 +49,8 @@ import {
   putInstitution,
   putInstitutionsBulk,
   saveDepositStep,
+  saveInstallmentPlan,
+  saveLoanPayment,
   putInvestmentsBulk,
   putInvestmentValuesBulk,
   putPeopleBulk,
@@ -67,6 +69,22 @@ import {
 } from './lib/db';
 import { accountColorOf, nextAccountColor } from './lib/accountColors';
 import { formatMonthName, toLocalIsoDate, toMonthKey } from './lib/dates';
+import {
+  chargeIdsOf,
+  computeCredit,
+  confirmLoanPayment,
+  earlyChargeIdOf,
+  feeIdOf,
+  firstPaymentDate,
+  interestIdOf,
+  otherOwedMinor,
+  planOfEntry,
+  type CardInfo,
+  type LoanInfo,
+  type LoanPayment,
+  type PlanInfo,
+} from './lib/credit';
+import { creditDraftOf } from './lib/creditDraft';
 import {
   confirmClosing,
   confirmInterest,
@@ -108,9 +126,19 @@ import {
 } from './lib/portability';
 import { findPersonByName, isInvestmentUpdate } from './lib/voice';
 import { withLatestValues } from './lib/worth';
-import { AccountDrawer } from './components/AccountDrawer';
+import { AccountDrawer, type AccountPayload } from './components/AccountDrawer';
 import { AccountsView } from './components/AccountsView';
 import { AppShell } from './components/AppShell';
+import { CreditDetailsSheet, PlanDetailsSheet, type CreditHandlers } from './components/CreditDetailsSheet';
+import {
+  InstallmentsSheet,
+  PayCardSheet,
+  payingAccounts,
+  PayLoanSheet,
+  SettleSheet,
+  StatementSheet,
+  type InstallmentTerms,
+} from './components/CreditSheets';
 import { DepositSheet, EndDepositSheet, RecordInterestSheet } from './components/DepositSheets';
 import { BalanceSheet } from './components/BalanceSheet';
 import { ErrorState, LoadingLedgerSkeleton } from './components/FeedbackStates';
@@ -219,6 +247,7 @@ export default function App({
   const [people, setPeople] = useState<Person[]>([]);
   const [investments, setInvestments] = useState<Investment[]>([]);
   const [investmentValues, setInvestmentValues] = useState<InvestmentValue[]>([]);
+  const [installmentPlans, setInstallmentPlans] = useState<InstallmentPlan[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
   const { location, navigate, goBack } = useAppLocation();
@@ -259,6 +288,7 @@ export default function App({
     openingBalanceInput: '',
     institutionId: '',
     note: '',
+    credit: creditDraftOf(undefined, DEFAULT_CURRENCY),
   });
 
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -277,7 +307,14 @@ export default function App({
       | { kind: 'investment-details'; holding: Holding }
       | { kind: 'deposit'; holding: Holding }
       | { kind: 'deposit-interest'; holding: Holding }
-      | { kind: 'deposit-end'; holding: Holding };
+      | { kind: 'deposit-end'; holding: Holding }
+      | { kind: 'credit'; accountId: string }
+      | { kind: 'pay-card'; card: CardInfo }
+      | { kind: 'statement'; card: CardInfo }
+      | { kind: 'pay-loan'; loan: LoanInfo }
+      | { kind: 'plan'; info: PlanInfo }
+      | { kind: 'installments'; account: Account; purchase?: Transaction; current?: PlanInfo }
+      | { kind: 'settle'; info: PlanInfo };
   } | null>(null);
   type MoneySheetTarget = NonNullable<typeof moneySheet>['target'];
   const openMoneySheet = useCallback((target: MoneySheetTarget) => {
@@ -307,6 +344,7 @@ export default function App({
     setPeople(snapshot.people);
     setInvestments(snapshot.investments);
     setInvestmentValues(snapshot.investmentValues);
+    setInstallmentPlans(snapshot.installmentPlans);
     setSettings(snapshot.settings);
     setStatus('ready');
     loadedAtRef.current = Date.now();
@@ -430,6 +468,15 @@ export default function App({
     [accounts, transactions],
   );
   const activeAccounts = useMemo(() => accounts.filter((a) => !a.archived), [accounts]);
+  /** Where money can be spent from. A loan only takes part in transfers. */
+  const spendingAccounts = useMemo(
+    () => activeAccounts.filter((a) => a.type !== 'loan'),
+    [activeAccounts],
+  );
+  const credit = useMemo(
+    () => computeCredit(accounts, transactions, installmentPlans, todayIso),
+    [accounts, transactions, installmentPlans, todayIso],
+  );
   const owed = useMemo(
     () => computeOwedSummary(people, transactions, todayIso),
     [people, transactions, todayIso],
@@ -537,8 +584,8 @@ export default function App({
     (initialType: TransactionType = 'expense', prefill: Partial<TransactionDraft> = {}) => {
       const remembered = readLastAccountId();
       const defaultAccount =
-        activeAccounts.find((a) => a.id === remembered)?.id ?? activeAccounts[0]?.id ?? '';
-      const secondAccount = activeAccounts.find((a) => a.id !== defaultAccount)?.id ?? '';
+        spendingAccounts.find((a) => a.id === remembered)?.id ?? spendingAccounts[0]?.id ?? '';
+      const secondAccount = spendingAccounts.find((a) => a.id !== defaultAccount)?.id ?? '';
       const matchingCats = categories.filter((c) =>
         initialType === 'income' ? c.kind === 'income' : c.kind === 'expense',
       );
@@ -635,6 +682,20 @@ export default function App({
       try {
         if (payload.id) {
           const previous = transactions.find((t) => t.id === payload.id);
+          const plan = planOfEntry(installmentPlans, payload.id);
+          if (
+            plan &&
+            previous &&
+            (payload.amountMinor !== previous.amountMinor ||
+              payload.accountId !== previous.accountId ||
+              payload.type !== previous.type ||
+              payload.date > plan.firstDate)
+          ) {
+            setActionError(
+              `This entry is part of the installments “${plan.name}”, so its amount and account stay as they are. Remove the installments first.`,
+            );
+            return false;
+          }
           const updated: Transaction = {
             id: payload.id,
             type: payload.type,
@@ -699,7 +760,7 @@ export default function App({
         return false;
       }
     },
-    [transactions, showUndo],
+    [transactions, installmentPlans, showUndo],
   );
 
   /** Adds an entry made by the app itself, with Undo. Resolves to false when saving failed. */
@@ -1024,6 +1085,219 @@ export default function App({
     [interestCategoryId, saveDepositChange],
   );
 
+  /* ---------- Cards and loans ---------- */
+
+  /** For the interest of a loan. A category made for it, or whatever holds the rest. */
+  const loanInterestCategoryId = useMemo((): string => {
+    const spending = categories.filter((c) => c.kind === 'expense');
+    return (
+      spending.find((c) => /interest|loan|leas|bank|fee/i.test(c.name)) ??
+      spending.find((c) => /other/i.test(c.name))
+    )?.id ?? '';
+  }, [categories]);
+
+  const handleSaveStatement = useCallback(
+    async (account: Account, statementMinor: number | undefined): Promise<boolean> => {
+      setActionError('');
+      const statementDate = credit.cards[account.id]?.statement?.date;
+      const updated: Account = {
+        ...account,
+        statementDate: statementMinor === undefined ? undefined : statementDate,
+        statementMinor,
+        updatedAt: new Date().toISOString(),
+      };
+      try {
+        await putAccount(updated);
+        setAccounts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+        showUndo({
+          id: createId('undo'),
+          label: 'Statement amount saved',
+          kind: 'archive-account',
+          previousAccount: account,
+        });
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save the statement.');
+        return false;
+      }
+    },
+    [credit, showUndo],
+  );
+
+  const handlePayLoan = useCallback(
+    async (loan: Account, payment: LoanPayment): Promise<boolean> => {
+      setActionError('');
+      const now = new Date().toISOString();
+      const change = confirmLoanPayment(loan, payment);
+      const saved: Account = { ...change.account, updatedAt: now };
+      const added = change.entries.map(
+        (entry, index): Transaction => ({
+          ...entry,
+          id: createId(`loan${index}`),
+          source: 'manual',
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+      try {
+        await saveLoanPayment(loan, saved, { add: added });
+        setAccounts((prev) => prev.map((a) => (a.id === saved.id ? saved : a)));
+        setTransactions((prev) => [...added, ...prev]);
+        showUndo({
+          id: createId('undo'),
+          label: added.length > 0 ? `Paid “${loan.name}”` : 'Marked as paid',
+          kind: 'loan-payment',
+          previousAccount: loan,
+          savedAccount: saved,
+          createdTransactionIds: added.map((t) => t.id),
+        });
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save the payment.');
+        return false;
+      }
+    },
+    [showUndo],
+  );
+
+  /** Saves a plan with its entries, here and in the database. */
+  const applyPlanChange = useCallback(
+    async (change: Parameters<typeof saveInstallmentPlan>[0]): Promise<void> => {
+      const { accountId, before, after, openingChangeMinor = 0, add = [], remove = [] } = change;
+      await saveInstallmentPlan(change);
+      setInstallmentPlans((prev) => [
+        ...prev.filter((p) => p.id !== before?.id && p.id !== after?.id),
+        ...(after ? [after] : []),
+      ]);
+      setTransactions((prev) => [...add, ...prev.filter((t) => !remove.includes(t.id))]);
+      if (openingChangeMinor !== 0) {
+        setAccounts((prev) =>
+          prev.map((a) =>
+            a.id === accountId
+              ? { ...a, openingBalanceMinor: a.openingBalanceMinor + openingChangeMinor }
+              : a,
+          ),
+        );
+      }
+    },
+    [],
+  );
+
+  /** Changes a plan and offers to take it back. `charges` replace the ones with the same id. */
+  const savePlan = useCallback(
+    async (
+      account: Account,
+      {
+        before,
+        after,
+        charges = [],
+        dropIds = [],
+        addToOwedMinor = 0,
+        label,
+      }: {
+        before?: InstallmentPlan;
+        after?: InstallmentPlan;
+        charges?: Array<{ id: string; amountMinor: number; date: string; note: string }>;
+        dropIds?: string[];
+        addToOwedMinor?: number;
+        label: string;
+      },
+    ): Promise<boolean> => {
+      setActionError('');
+      const now = new Date().toISOString();
+      const purchase = transactions.find((t) => t.id === (after ?? before)?.transactionId);
+      const add = charges
+        .filter((c) => c.amountMinor > 0)
+        .map(
+          (c): Transaction => ({
+            ...c,
+            type: 'expense',
+            accountId: account.id,
+            categoryId: purchase?.categoryId,
+            source: 'manual',
+            createdAt: now,
+            updatedAt: now,
+          }),
+        );
+      const dropped = transactions.filter((t) => dropIds.includes(t.id));
+      try {
+        await applyPlanChange({
+          accountId: account.id,
+          before,
+          after,
+          openingChangeMinor: -addToOwedMinor || 0,
+          add,
+          remove: dropped.map((t) => t.id),
+        });
+        showUndo({
+          id: createId('undo'),
+          label,
+          kind: 'installment-plan',
+          previousAccount: account,
+          savedAccount: {
+            ...account,
+            openingBalanceMinor: account.openingBalanceMinor - addToOwedMinor,
+          },
+          previousPlan: before,
+          savedPlan: after,
+          previousTransactions: dropped,
+          createdTransactionIds: add.map((t) => t.id),
+        });
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save the installments.');
+        return false;
+      }
+    },
+    [applyPlanChange, showUndo, transactions],
+  );
+
+  const handleSaveInstallments = useCallback(
+    (
+      account: Account,
+      terms: InstallmentTerms,
+      purchase: Transaction | undefined,
+      before: InstallmentPlan | undefined,
+    ): Promise<boolean> => {
+      const now = new Date().toISOString();
+      const { feeMinor, addToOwedMinor, ...planTerms } = terms;
+      const after: InstallmentPlan = {
+        ...before,
+        ...planTerms,
+        id: before?.id ?? createId('plan'),
+        accountId: account.id,
+        transactionId: purchase?.id,
+        createdAt: before?.createdAt ?? now,
+        updatedAt: now,
+      };
+      const feeId = feeIdOf(after.id);
+      const interestId = interestIdOf(after.id);
+      const feeDate =
+        transactions.find((t) => t.id === feeId)?.date ??
+        (purchase && purchase.date > todayIso ? purchase.date : todayIso);
+      return savePlan(account, {
+        before,
+        after,
+        addToOwedMinor,
+        dropIds: [feeId, interestId],
+        // The interest belongs to the purchase, so both count as spending on the same day.
+        charges: purchase
+          ? [
+              {
+                id: interestId,
+                amountMinor: terms.totalMinor - terms.amountMinor,
+                date: purchase.date,
+                note: `${terms.name} interest`,
+              },
+              { id: feeId, amountMinor: feeMinor, date: feeDate, note: `${terms.name} installment fee` },
+            ]
+          : [],
+        label: before ? 'Installments updated' : 'Installments added',
+      });
+    },
+    [savePlan, todayIso, transactions],
+  );
+
   const handleRenewDeposit = useCallback(
     (holding: Holding, renewal: Renewal): Promise<boolean> =>
       saveDepositChange(
@@ -1230,6 +1504,7 @@ export default function App({
         );
         const updates: InvestmentUpdate[] = [];
         const created: Transaction[] = [];
+        const planned: Array<{ purchase: Transaction; months: number }> = [];
         for (const { type, personName, investmentName = '', unitsE4, priceE4, ...item } of items) {
           if (type === 'account') continue;
           if (isInvestmentUpdate(type)) {
@@ -1259,6 +1534,9 @@ export default function App({
             createdAt: now,
             updatedAt: now,
           });
+          if (item.installmentMonths) {
+            planned.push({ purchase: created[created.length - 1], months: item.installmentMonths });
+          }
         }
         const nextInvestments = applyInvestmentUpdates(
           named,
@@ -1274,6 +1552,32 @@ export default function App({
         await putTransactionsBulk(created);
         setTransactions((prev) => [...created, ...prev]);
         if (created.length > 0) setSelectedMonth(created[0].date.slice(0, 7));
+        const plans: InstallmentPlan[] = [];
+        for (const { purchase, months } of planned) {
+          const card = accounts.find((a) => a.id === purchase.accountId);
+          if (!card) continue;
+          const after: InstallmentPlan = {
+            id: createId(`plan${plans.length}`),
+            accountId: card.id,
+            transactionId: purchase.id,
+            name: purchase.note.slice(0, 80) || 'Installments',
+            amountMinor: purchase.amountMinor,
+            totalMinor: purchase.amountMinor,
+            months,
+            firstDate: firstPaymentDate(card, purchase.date),
+            createdAt: now,
+            updatedAt: now,
+          };
+          try {
+            await applyPlanChange({ accountId: card.id, after });
+            plans.push(after);
+          } catch {
+            // The entries are in, so approving again would add them twice.
+            setActionError(
+              `“${after.name}” is saved, but not its installments. Open the entry and choose Convert to installments.`,
+            );
+          }
+        }
         const changed = nextInvestments.filter((i) => !investments.includes(i));
         if (newAccounts.length === 1 && items.length === 1) {
           showNotice(`Added “${newAccounts[0].name}”`);
@@ -1283,6 +1587,17 @@ export default function App({
             label: changed.length === 1 ? `Updated “${changed[0].name}”` : 'Investments updated',
             kind: 'update-investments',
             previousInvestments: investments.filter((i) => !nextInvestments.includes(i)),
+          });
+        } else if (created.length === 1 && updates.length === 0 && plans.length === 1) {
+          const card = accounts.find((a) => a.id === created[0].accountId)!;
+          showUndo({
+            id: createId('undo'),
+            label: `Saved “${plans[0].name}” in installments`,
+            kind: 'installment-plan',
+            previousAccount: card,
+            savedAccount: card,
+            savedPlan: plans[0],
+            createdTransactionIds: [created[0].id],
           });
         } else if (created.length === 1 && updates.length === 0) {
           showUndo({
@@ -1299,6 +1614,7 @@ export default function App({
     },
     [
       accounts,
+      applyPlanChange,
       ensurePeople,
       ensureInstitutions,
       investments,
@@ -1314,6 +1630,13 @@ export default function App({
       const id = typeof txOrId === 'string' ? txOrId : txOrId.id;
       const existing = transactions.find((t) => t.id === id);
       if (!existing) return;
+      const plan = planOfEntry(installmentPlans, id);
+      if (plan) {
+        setActionError(
+          `This entry is part of the installments “${plan.name}”. Remove the installments first, then delete it.`,
+        );
+        return;
+      }
 
       setActionError('');
       try {
@@ -1330,7 +1653,7 @@ export default function App({
         setActionError(err instanceof Error ? err.message : 'Failed to delete transaction.');
       }
     },
-    [transactions, showUndo],
+    [transactions, installmentPlans, showUndo],
   );
 
   const handleUndo = useCallback(async () => {
@@ -1386,6 +1709,24 @@ export default function App({
         await saveDepositStep(entry.savedInvestment, previous, { remove: removed });
         setTransactions((prev) => prev.filter((t) => !removed.includes(t.id)));
         setInvestments((prev) => prev.map((i) => (i.id === previous.id ? previous : i)));
+      } else if (entry.kind === 'loan-payment' && entry.previousAccount && entry.savedAccount) {
+        const { previousAccount: previous } = entry;
+        const removed = entry.createdTransactionIds ?? [];
+        await saveLoanPayment(entry.savedAccount, previous, { remove: removed });
+        setTransactions((prev) => prev.filter((t) => !removed.includes(t.id)));
+        setAccounts((prev) =>
+          prev.map((a) => (a.id === previous.id ? { ...a, nextDueDate: previous.nextDueDate } : a)),
+        );
+      } else if (entry.kind === 'installment-plan' && entry.previousAccount && entry.savedAccount) {
+        await applyPlanChange({
+          accountId: entry.previousAccount.id,
+          before: entry.savedPlan,
+          after: entry.previousPlan,
+          openingChangeMinor:
+            entry.previousAccount.openingBalanceMinor - entry.savedAccount.openingBalanceMinor,
+          add: entry.previousTransactions,
+          remove: entry.createdTransactionIds,
+        });
       } else if (entry.kind === 'delete-institution' && entry.previousInstitution) {
         await putInstitution(entry.previousInstitution);
         setInstitutions((prev) => sortInstitutions([...prev, entry.previousInstitution!]));
@@ -1418,19 +1759,20 @@ export default function App({
     }
   }, [undoEntry, dismissUndo]);
 
-  const handleOpenNewAccount = useCallback((institutionId = '') => {
+  const handleOpenNewAccount = useCallback((institutionId = '', type: AccountType = 'bank') => {
     setAccountDrawerMode('create');
     setAccountInitialDraft({
       name: '',
-      type: 'bank',
+      type,
       color: nextAccountColor(accounts),
       openingBalanceInput: '',
       institutionId,
       note: '',
+      credit: creditDraftOf(undefined, settings.currency),
     });
     setActionError('');
     setAccountDrawerOpen(true);
-  }, [accounts]);
+  }, [accounts, settings.currency]);
 
   const handleOpenEditAccount = useCallback(
     (account: Account) => {
@@ -1440,27 +1782,27 @@ export default function App({
         name: account.name,
         type: account.type,
         color: accountColorOf(account),
-        openingBalanceInput: minorToInputString(account.openingBalanceMinor, settings.currency),
+        openingBalanceInput: minorToInputString(
+          account.type === 'loan' ? -account.openingBalanceMinor || 0 : account.openingBalanceMinor,
+          settings.currency,
+        ),
         institutionId: account.institutionId ?? '',
         note: account.note ?? '',
+        credit: creditDraftOf(account, settings.currency),
       });
       setActionError('');
       setAccountDrawerOpen(true);
     },
-    [settings.currency],
+    [applyPlanChange, settings.currency],
   );
 
   const handleSaveAccount = useCallback(
-    async (payload: {
-      id?: string;
-      name: string;
-      type: AccountType;
-      color: AccountColor;
-      openingBalanceMinor: number;
-      institutionId?: string;
-      note: string;
-    }) => {
+    async (payload: AccountPayload) => {
       setActionError('');
+      if (payload.type !== 'card' && installmentPlans.some((p) => p.accountId === payload.id)) {
+        setActionError('This card has installments, so it stays a card. Remove the installments first.');
+        return;
+      }
       const now = new Date().toISOString();
       try {
         if (payload.id) {
@@ -1473,6 +1815,7 @@ export default function App({
             openingBalanceMinor: payload.openingBalanceMinor,
             institutionId: payload.institutionId,
             note: payload.note || undefined,
+            ...payload.details,
             archived: existing?.archived ?? false,
             createdAt: existing?.createdAt ?? now,
             updatedAt: now,
@@ -1490,6 +1833,7 @@ export default function App({
             openingBalanceMinor: payload.openingBalanceMinor,
             institutionId: payload.institutionId,
             note: payload.note || undefined,
+            ...payload.details,
             archived: false,
             createdAt: now,
             updatedAt: now,
@@ -1502,7 +1846,7 @@ export default function App({
         setActionError(err instanceof Error ? err.message : 'Failed to save account.');
       }
     },
-    [accounts],
+    [accounts, installmentPlans],
   );
 
   /** Why Plan still needs the account, or an empty string. */
@@ -1570,8 +1914,9 @@ export default function App({
         return;
       }
       const inUse = describeAccountUse(id);
-      if (inUse) {
-        setActionError(inUse);
+      const plan = installmentPlans.find((p) => p.accountId === id);
+      if (inUse || plan) {
+        setActionError(inUse || `The installments “${plan?.name}” are on this card. Remove them first.`);
         return;
       }
       setActionError('');
@@ -1589,7 +1934,7 @@ export default function App({
         setActionError(err instanceof Error ? err.message : 'Failed to delete account.');
       }
     },
-    [accounts, transactions, describeAccountUse, showUndo],
+    [accounts, transactions, installmentPlans, describeAccountUse, showUndo],
   );
 
   const updateSettings = useCallback(
@@ -2119,6 +2464,7 @@ export default function App({
       setGoals([]);
       setPeople([]);
       setInvestments([]);
+      setInstallmentPlans([]);
       setInvestmentValues([]);
       setFilters(DEFAULT_FILTERS);
       dismissUndo();
@@ -2171,9 +2517,28 @@ export default function App({
     ? countTransactionsForAccount(transactions, accountInitialDraft.id)
     : 0;
 
-  const canTrade = activeAccounts.length > 0;
+  const canTrade = spendingAccounts.length > 0;
   const openInstitution =
     route === 'institutions' && institutions.find((i) => i.id === location.institutionId);
+  const creditHandlers: CreditHandlers = {
+    onPay: (account) => {
+      const card = credit.cards[account.id];
+      const loan = credit.loans[account.id];
+      if (card) openMoneySheet({ kind: 'pay-card', card });
+      else if (loan) openMoneySheet({ kind: 'pay-loan', loan });
+    },
+    onEditStatement: (account) => openMoneySheet({ kind: 'statement', card: credit.cards[account.id] }),
+    onAddInstallments: (account) => openMoneySheet({ kind: 'installments', account }),
+    onOpenPlan: (plan) => {
+      const info = credit.cards[plan.accountId]?.plans.find((p) => p.plan.id === plan.id);
+      if (info) openMoneySheet({ kind: 'plan', info });
+    },
+  };
+  /** Cards and loans have more to say than their entries. */
+  const openAccount = (account: Account) =>
+    account.type === 'card' || account.type === 'loan'
+      ? openMoneySheet({ kind: 'credit', accountId: account.id })
+      : viewAccount(account.id);
   const viewAccount = (accountId: string) => {
     setFilters({ ...DEFAULT_FILTERS, accountId });
     navigate({ route: 'transactions' });
@@ -2185,7 +2550,7 @@ export default function App({
     onEditAccount: handleOpenEditAccount,
     onCorrectBalance: (account) => openMoneySheet({ kind: 'balance', account }),
     onArchiveAccount: (account) => void handleArchiveAccount(account, true),
-    onViewLedger: viewAccount,
+    onOpenAccount: openAccount,
   };
   const investmentHandlers: InvestmentHandlers = {
     onEditInvestment: (investment) => openMoneySheet({ kind: 'investment', investment }),
@@ -2210,6 +2575,21 @@ export default function App({
   const openedPersonId = moneySheet?.target.kind === 'person' ? moneySheet.target.person.id : '';
   const openedPerson = [...owed.open, ...owed.settled].find((row) => row.person.id === openedPersonId);
   const openPerson = (person: Person) => openMoneySheet({ kind: 'person', person });
+  const openedCreditId = moneySheet?.target.kind === 'credit' ? moneySheet.target.accountId : '';
+  const openedPlanId =
+    moneySheet?.target.kind === 'installments' ? (moneySheet.target.current?.plan.id ?? '') : '';
+  /** The plan an entry belongs to, as its purchase or as one of its charges. */
+  const planInfoOf = (entryId: string) => {
+    const plan = planOfEntry(installmentPlans, entryId);
+    return plan && credit.cards[plan.accountId]?.plans.find((p) => p.plan.id === plan.id);
+  };
+  const openInstallments = (entryId: string) => {
+    const info = planInfoOf(entryId);
+    const purchase = transactions.find((t) => t.id === entryId);
+    const account = accounts.find((a) => a.id === purchase?.accountId);
+    if (info) openMoneySheet({ kind: 'plan', info });
+    else if (account) openMoneySheet({ kind: 'installments', account, purchase });
+  };
   const settleWith = (person: Person, balanceMinor: number) =>
     openNewTransaction(balanceMinor > 0 ? 'got' : 'gave', {
       personId: person.id,
@@ -2223,6 +2603,47 @@ export default function App({
     accountNames: Object.fromEntries(accounts.map((a) => [a.id, a.name])),
     onOpenEntry: openEditTransaction,
   });
+
+  const renderPlan = (opened: PlanInfo) => {
+    // The plan as it was opened, so nothing disappears while the sheet closes after removing it.
+    const account = accounts.find((a) => a.id === opened.plan.accountId);
+    if (!moneySheet || !account) return null;
+    const info = credit.cards[account.id]?.plans.find((p) => p.plan.id === opened.plan.id) ?? opened;
+    const { plan } = info;
+    const purchase = transactions.find((t) => t.id === plan.transactionId);
+    const charges = transactions.filter((t) => chargeIdsOf(plan.id).includes(t.id));
+    const updatedAt = new Date().toISOString();
+    return (
+      <PlanDetailsSheet
+        key={moneySheet.id}
+        open={moneySheet.open}
+        onClose={closeMoneySheet}
+        currency={settings.currency}
+        info={info}
+        account={account}
+        purchase={purchase}
+        chargesMinor={charges.reduce((sum, t) => sum + t.amountMinor, 0)}
+        onEdit={() => openMoneySheet({ kind: 'installments', account, purchase, current: info })}
+        onSettle={() => openMoneySheet({ kind: 'settle', info })}
+        onReopen={() =>
+          void savePlan(account, {
+            before: plan,
+            after: { ...plan, endedOn: undefined, updatedAt },
+            dropIds: [earlyChargeIdOf(plan.id)],
+            label: `“${plan.name}” is paid monthly again`,
+          })
+        }
+        onRemove={() =>
+          void savePlan(account, {
+            before: plan,
+            dropIds: chargeIdsOf(plan.id),
+            label: 'Installments removed',
+          })
+        }
+        onOpenPurchase={openEditTransaction}
+      />
+    );
+  };
 
   if (status === 'welcome') {
     return <WelcomeView email={email} onReady={applySnapshot} onSignOut={onSignOut} />;
@@ -2289,7 +2710,9 @@ export default function App({
           onRepeatTransaction={(tx) => void handleRepeatTransaction(tx)}
           onDeleteTransaction={(tx) => void handleDeleteTransaction(tx)}
           onViewAllTransactions={() => navigate({ route: 'transactions' })}
-          onFilterByAccount={viewAccount}
+          credit={credit}
+          onOpenAccount={openAccount}
+          onPayCredit={creditHandlers.onPay}
           onOpenPerson={openPerson}
           onOpenInvestments={() => navigate({ route: 'investments' })}
           onOpenInvestment={investmentHandlers.onOpenInvestment}
@@ -2327,7 +2750,9 @@ export default function App({
           balances={balances}
           laterBalances={laterBalances}
           currency={settings.currency}
+          credit={credit}
           onAddAccount={() => handleOpenNewAccount()}
+          onAddLoan={() => handleOpenNewAccount('', 'loan')}
           {...accountHandlers}
           onUnarchiveAccount={(account) => void handleArchiveAccount(account, false)}
         />
@@ -2361,6 +2786,7 @@ export default function App({
           onRename={handleRenameInstitution}
           onDelete={(institution) => void handleDeleteInstitution(institution)}
           onLink={handleLinkInstitution}
+          credit={credit}
           onAddAccount={handleOpenNewAccount}
           onAddInvestment={(institutionId) => openMoneySheet({ kind: 'investment', institutionId })}
           accountHandlers={accountHandlers}
@@ -2436,6 +2862,7 @@ export default function App({
           people={people}
           investments={investments}
           investmentValues={investmentValues}
+          installmentPlans={installmentPlans}
           transactionCountByCategory={transactionCountByCategory}
           onCurrencyChange={(code: CurrencyCode) =>
             void updateSettings({ currency: code }, `Display currency set to ${code}`)
@@ -2467,6 +2894,8 @@ export default function App({
         investments={investmentsByUse}
         holdingFor={holdingFor}
         balanceFor={balanceFor}
+        planFor={planInfoOf}
+        onOpenInstallments={openInstallments}
         recentCategoryIdsByType={recentCategoryIdsByType}
         currency={settings.currency}
         errorMessage={actionError}
@@ -2504,6 +2933,7 @@ export default function App({
         isOpen={accountDrawerOpen}
         mode={accountDrawerMode}
         initialDraft={accountInitialDraft}
+        existing={accounts.find((a) => a.id === accountInitialDraft.id)}
         institutions={institutions}
         currency={settings.currency}
         linkedTransactionCount={editingAccountLinkedCount}
@@ -2607,6 +3037,115 @@ export default function App({
           canTrade={canTrade}
           handlers={investmentHandlers}
           onViewEntries={viewInvestment}
+        />
+      )}
+      {moneySheet?.target.kind === 'credit' && (credit.cards[openedCreditId] || credit.loans[openedCreditId]) && (
+        <CreditDetailsSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          card={credit.cards[openedCreditId]}
+          loan={credit.loans[openedCreditId]}
+          bankName={nameOf(institutions, accounts.find((a) => a.id === openedCreditId)?.institutionId)}
+          {...entriesOf((tx) => tx.accountId === openedCreditId || tx.toAccountId === openedCreditId)}
+          canPay={payingAccounts(accounts).length > 0}
+          handlers={creditHandlers}
+          onEdit={handleOpenEditAccount}
+          onViewEntries={viewAccount}
+        />
+      )}
+      {moneySheet?.target.kind === 'pay-card' && (
+        <PayCardSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          errorMessage={actionError}
+          card={moneySheet.target.card}
+          accounts={accounts}
+          transactions={transactions}
+          balanceFor={balanceFor}
+          onPay={(entry) => addEntry(entry, 'Payment saved')}
+        />
+      )}
+      {moneySheet?.target.kind === 'statement' && (
+        <StatementSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          errorMessage={actionError}
+          card={moneySheet.target.card}
+          onSave={handleSaveStatement}
+        />
+      )}
+      {moneySheet?.target.kind === 'pay-loan' && (
+        <PayLoanSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          errorMessage={actionError}
+          loan={moneySheet.target.loan}
+          accounts={accounts}
+          transactions={transactions}
+          balanceFor={balanceFor}
+          categories={categories.filter((c) => c.kind === 'expense')}
+          defaultCategoryId={loanInterestCategoryId}
+          onPay={handlePayLoan}
+        />
+      )}
+      {moneySheet?.target.kind === 'plan' && renderPlan(moneySheet.target.info)}
+      {moneySheet?.target.kind === 'installments' && (
+        <InstallmentsSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          errorMessage={actionError}
+          account={moneySheet.target.account}
+          purchase={moneySheet.target.purchase}
+          current={moneySheet.target.current}
+          feeMinor={
+            transactions.find((t) => t.id === feeIdOf(openedPlanId))?.amountMinor
+          }
+          otherOwedMinor={otherOwedMinor(credit.cards[moneySheet.target.account.id])}
+          onSave={(terms) => {
+            const { account, purchase, current } = moneySheet.target as Extract<
+              MoneySheetTarget,
+              { kind: 'installments' }
+            >;
+            return handleSaveInstallments(account, terms, purchase, current?.plan);
+          }}
+        />
+      )}
+      {moneySheet?.target.kind === 'settle' && (
+        <SettleSheet
+          key={moneySheet.id}
+          open={moneySheet.open}
+          onClose={closeMoneySheet}
+          currency={settings.currency}
+          errorMessage={actionError}
+          info={moneySheet.target.info}
+          onSettle={async (plan, { date, chargeMinor }) => {
+            const account = accounts.find((a) => a.id === plan.accountId);
+            if (!account) return false;
+            return savePlan(account, {
+              before: plan,
+              after: { ...plan, endedOn: date, updatedAt: new Date().toISOString() },
+              dropIds: [earlyChargeIdOf(plan.id)],
+              charges: [
+                {
+                  id: earlyChargeIdOf(plan.id),
+                  amountMinor: chargeMinor,
+                  date,
+                  note: `${plan.name} early payment charge`,
+                },
+              ],
+              label: `“${plan.name}” will be paid off`,
+            });
+          }}
         />
       )}
       {moneySheet?.target.kind === 'deposit' && (

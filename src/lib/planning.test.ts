@@ -8,11 +8,11 @@ import {
   computeBudgetProgress,
   computeBudgetTotals,
   computeGoalProgress,
-  computeSafeToSpend,
   dueDayOf,
   getDueRecurringRules,
   planBudgetChange,
 } from './planning';
+import { computeSafeToSpend } from './safeToSpend';
 import {
   computeAccountFlowSummary,
   computeCategoryBreakdown,
@@ -226,6 +226,7 @@ describe('portability helpers', () => {
       people: [],
       investments: [],
       investmentValues: [],
+      installmentPlans: [],
       settings: { id: 'app', currency: 'LKR', theme: 'dark', seeded: true },
     });
     const ok = parseAndValidateBackupJson(json);

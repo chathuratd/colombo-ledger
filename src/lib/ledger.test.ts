@@ -10,6 +10,7 @@ import {
   validateAccountDraft,
   validateTransactionDraft,
 } from './ledger';
+import { creditDraftOf } from './creditDraft';
 import type { Account, Category, Transaction } from '../types';
 
 test('parseMoneyToMinor parses valid LKR values into exact integer cents', () => {
@@ -217,7 +218,7 @@ test('validateTransactionDraft prevents missing amounts and same-account transfe
   assert.equal(validExpense.amountMinor, 85000);
 
   const badAcc = validateAccountDraft(
-    { name: '   ', type: 'bank', color: 'blue', openingBalanceInput: 'abc', institutionId: '', note: '' },
+    { name: '   ', type: 'bank', color: 'blue', openingBalanceInput: 'abc', institutionId: '', note: '', credit: creditDraftOf(undefined, 'LKR') },
     'LKR',
   );
   assert.ok(badAcc.errors.name);

@@ -188,7 +188,7 @@ export function DepositSheet({
   );
 }
 
-function AmountInput({
+export function AmountInput({
   control: { className, ...control },
   value,
   currency,
@@ -245,7 +245,7 @@ export function RecordInterestSheet({
   const [holding] = useState(currentHolding);
   const [today] = useState(toLocalIsoDate);
   const [step] = useState(() => depositInfo(holding, today).next!);
-  const active = accounts.filter((a) => !a.archived);
+  const active = accounts.filter((a) => !a.archived && a.type !== 'loan');
   const [initial] = useState(() => ({
     amount:
       step.recordedMinor === 0 && step.interest?.netMinor
@@ -354,21 +354,25 @@ export function RecordInterestSheet({
   );
 }
 
-function AccountSelect({
+export function AccountSelect({
   label,
+  hint,
+  warning,
   error,
   accounts,
   value,
   onChange,
 }: {
   label: string;
+  hint?: string;
+  warning?: string;
   error?: string;
   accounts: Account[];
   value: string;
   onChange: (accountId: string) => void;
 }) {
   return (
-    <Field label={label} error={error}>
+    <Field label={label} hint={hint} warning={warning} error={error}>
       {(control) => (
         <select {...control} value={value} onChange={(e) => onChange(e.target.value)}>
           {accounts.map((account) => (
@@ -418,7 +422,7 @@ export function EndDepositSheet({
   const { investment } = holding;
   const [today] = useState(toLocalIsoDate);
   const [info] = useState(() => depositInfo(holding, today));
-  const active = accounts.filter((a) => !a.archived);
+  const active = accounts.filter((a) => !a.archived && a.type !== 'loan');
   const suggest = (dateIso: string) => {
     const minor = suggestedInterest(holding, info, dateIso);
     return minor > 0 ? minorToInputString(minor, currency) : '';

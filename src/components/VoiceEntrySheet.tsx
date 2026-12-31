@@ -30,6 +30,7 @@ import {
   type Person,
   type Transaction,
 } from '../types';
+import { LOAN_TRANSFER_HINT } from '../lib/credit';
 import { formatDateWithYear, formatShortDate, toLocalIsoDate } from '../lib/dates';
 import { formatRateBps } from '../lib/fixedDeposits';
 import { findInstitutionByName } from '../lib/institutions';
@@ -61,7 +62,7 @@ import {
   type VoiceDraftItem,
   type VoiceDraftType,
 } from '../lib/voice';
-import { asksForBank, asksForTerms, type DepositTerms } from '../lib/voiceDetails';
+import { asksForBank, asksForMonths, asksForTerms, type DepositTerms } from '../lib/voiceDetails';
 import { AccountIcon } from './AccountIcon';
 import { EntryIcon } from './EntryIcon';
 import { Sheet } from './Sheet';
@@ -128,6 +129,8 @@ export interface ApprovedVoiceItem {
   /** The bank or company of a new investment or account. May be a new one too. */
   institutionName?: string;
   terms?: DepositTerms;
+  /** Bought on a card, and paid over this many months. */
+  installmentMonths?: number;
   /** For a new account, which starts with `amountMinor` in it, or owed on it for a card. */
   accountName?: string;
   accountType?: AccountType;
@@ -137,7 +140,7 @@ export interface ApprovedVoiceItem {
 
 function toPayload(
   item: VoiceDraftItem,
-  { amountMinor = 0, unitsE4, priceE4, terms }: DraftApprovalCheck,
+  { amountMinor = 0, unitsE4, priceE4, terms, months }: DraftApprovalCheck,
   investments: Investment[],
 ): ApprovedVoiceItem {
   const investmentName =
@@ -159,6 +162,7 @@ function toPayload(
     priceE4,
     institutionName: (hasBank && item.institutionName.trim()) || undefined,
     terms,
+    installmentMonths: months,
     accountName: isAccount ? item.accountName.trim() : undefined,
     accountType: isAccount ? item.accountType : undefined,
     date: item.date,
@@ -643,10 +647,14 @@ export function VoiceEntrySheet({
         }
         if ('type' in patch) {
           remaining.delete('type');
+          const spending = accounts.filter((a) => a.type !== 'loan');
+          if (next.type !== 'transfer' && accounts.some((a) => a.id === next.accountId && a.type === 'loan')) {
+            next.accountId = spending[0]?.id ?? '';
+          }
           if (next.type === 'transfer') {
             next.categoryId = '';
             if (!next.toAccountId || next.toAccountId === next.accountId) {
-              next.toAccountId = accounts.find((a) => a.id !== next.accountId)?.id ?? '';
+              next.toAccountId = spending.find((a) => a.id !== next.accountId)?.id ?? '';
             }
           } else if (isOwedType(next.type) || isInvestmentDraft(next.type) || next.type === 'account') {
             next.toAccountId = '';
@@ -804,11 +812,13 @@ export function VoiceEntrySheet({
     const matchingCategories = categories.filter((c) =>
       item.type === 'income' ? c.kind === 'income' : c.kind === 'expense',
     );
-    const accountOptions = accounts.map((acc) => (
-      <option key={acc.id} value={acc.id}>
-        {acc.name}
-      </option>
-    ));
+    const accountOptions = accounts
+      .filter((acc) => acc.type !== 'loan' || item.type === 'transfer')
+      .map((acc) => (
+        <option key={acc.id} value={acc.id}>
+          {acc.name}
+        </option>
+      ));
 
     const isInvestment = isInvestmentDraft(item.type);
     const isAccount = item.type === 'account';
@@ -1044,6 +1054,21 @@ export function VoiceEntrySheet({
             )}
           </Field>
         )}
+        {asksForMonths(item, accounts.find((a) => a.id === item.accountId)) && (
+          <Field label="Months to pay" error={errors.months} className="col-span-2 sm:col-span-1">
+            {(control) => (
+              <input
+                {...control}
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                placeholder="Blank if not in installments"
+                value={item.monthsInput}
+                onChange={(e) => updateDraft(item.id, { monthsInput: e.target.value })}
+              />
+            )}
+          </Field>
+        )}
         {/* An opening balance is from before every entry, whatever day it is. */}
         {item.type !== 'opening' && !isAccount && (
           <Field label="Date" error={errors.date} className="col-span-2 sm:col-span-1">
@@ -1088,6 +1113,10 @@ export function VoiceEntrySheet({
       interestRateBps !== undefined &&
         `${formatRateBps(interestRateBps)}${interestTaxBps ? `, less ${formatRateBps(interestTaxBps)} tax` : ''}`,
       maturityDate && `matures ${formatDateWithYear(maturityDate).replaceAll(' ', '\u00a0')}`,
+      check?.months && `${check.months} monthly installments`,
+      item.type === 'transfer' &&
+        accounts.some((a) => a.id === item.toAccountId && a.type === 'loan') &&
+        LOAN_TRANSFER_HINT,
     ]
       .filter(Boolean)
       .join(' · ');

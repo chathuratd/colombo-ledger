@@ -239,6 +239,11 @@ const VOICE_RESPONSE_SCHEMA = {
             type: ['string', 'null'],
             description: `For a fixed deposit (buy or opening), only if how the interest is paid was said: exactly one of ${INTEREST_PLANS.join(', ')}. The added_ ones are for interest that is added to the deposit. Otherwise null.`,
           },
+          installmentMonths: {
+            type: ['integer', 'null'],
+            description:
+              'For an expense paid by card in monthly installments: how many months were said ("12 months", "in 6 installments" -> 12, 6). Otherwise null.',
+          },
           termValue: {
             type: ['integer', 'null'],
             description:
@@ -324,6 +329,7 @@ const VOICE_RESPONSE_SCHEMA = {
           'interestRate',
           'interestTax',
           'interestPlan',
+          'installmentMonths',
           'termValue',
           'termUnit',
           'startDate',
@@ -463,6 +469,8 @@ function buildExtractionInstruction(
     `   Example: "I opened a fixed deposit with 500,000 at Beta Bank for one year at 10%, with 5% tax" -> {type:"buy", investmentKind:"fixed_deposit", investmentName:null, institutionName:"Beta Bank", amountMinor:${500000 * factor}, interestRate:10, interestTax:5, termValue:1, termUnit:"years", startDate:null, maturityDate:null}. The account it was paid from follows rule 8.`,
     `   Example: "I have 2000 units of Alpha Fund that cost 45,000, the price is 26.10 today" -> {type:"opening", investmentName:"Alpha Fund", units:2000, unitPrice:null, amountMinor:${45000 * factor}} and {type:"price", investmentName:"Alpha Fund", units:null, unitPrice:26.1, amountMinor:null}.`,
     `14. "account": the user opened, or asks to add, a bank account, card or wallet of their own that is NOT in the accounts list ("I opened a savings account at HNB with 20,000", "add my new Beta Bank card", "HNB එකේ ගිණුමක් ඇරියා", "HNB eke ginumak eriya"). Never use it for an account that is only mentioned as where money came from or went. Set newAccountName to a short name such as "HNB savings", newAccountType, and institutionName to its bank. amountMinor is the balance in it now, or what is owed now on a card. Set accountId=null and categoryId=null, and do NOT add "account" or, when no balance was said, "amount" to uncertainFields. If the money in it was moved from one of the available accounts, set amountMinor=null and question to a short reminder to add that transfer once the account is there.`,
+    `15. Buying something on a card in installments ("bought a phone for 120,000 on my card, 12 months", "6 month easy payment plan", "මාස 12කට කාඩ් එකෙන්", "card eken masa 12kata") is ONE "expense" with the full price as amountMinor and installmentMonths set. NEVER split it into several entries or calculate what one month is. If only the monthly amount was said, set amountMinor=null, include "amount" in uncertainFields and ask for the full price.`,
+    `16. An account of type "loan" is money the user owes, so nothing is spent from it. A payment towards it ("paid 34,000 for the car lease", "ලීසිං වාරිකය ගෙව්වා", "lease eka gewwa") is type="transfer" with accountId=the account it was paid from and toAccountId=the loan. If no loan in the accounts list fits, it is an ordinary expense.`,
   ].join('\n');
 }
 
@@ -765,6 +773,8 @@ export async function handleVoiceRequest(request: Request): Promise<Response> {
           interestPlan: oneOf(item.interestPlan, INTEREST_PLANS, isDeposit),
           termValue: ofDeposit(item.termValue),
           termUnit: oneOf(item.termUnit, TERM_UNITS, isDeposit),
+          installmentMonths:
+            type === 'expense' && Number.isInteger(item.installmentMonths) ? item.installmentMonths : null,
           startDate: isoDay(item.startDate),
           maturityDate: isoDay(item.maturityDate),
           newAccountName: words(item.newAccountName, isAccount),

@@ -6,6 +6,7 @@ import type {
   CurrencyCode,
   Institution,
   Investment,
+  InstallmentPlan,
   InvestmentValue,
   Person,
   RecurringRule,
@@ -20,6 +21,7 @@ import {
   goalRow,
   institutionRow,
   investmentRow,
+  installmentPlanRow,
   investmentValueRow,
   personRow,
   prepareForUpload,
@@ -46,7 +48,8 @@ type Table =
   | 'goals'
   | 'people'
   | 'investments'
-  | 'investment_values';
+  | 'investment_values'
+  | 'installment_plans';
 
 /* ---------- Errors ---------- */
 
@@ -154,6 +157,54 @@ export function saveDepositStep(
       p_investment: investmentRow.to(next),
       p_maturity_date: investmentRow.to(previous).maturity_date,
       p_interest_paid_to: investmentRow.to(previous).interest_paid_to,
+      p_add: add.map(transactionRow.to),
+      p_remove: removeIds,
+    }),
+  );
+}
+
+/**
+ * Saves a plan together with its entries, or nothing at all. `before` is the plan it replaces, and
+ * `after` is missing when the plan is taken away.
+ */
+export function saveInstallmentPlan({
+  accountId,
+  before,
+  after,
+  openingChangeMinor = 0,
+  add = [],
+  remove: removeIds = [],
+}: {
+  accountId: string;
+  before?: InstallmentPlan;
+  after?: InstallmentPlan;
+  openingChangeMinor?: number;
+  add?: Transaction[];
+  remove?: string[];
+}): Promise<void> {
+  return write(
+    requireSupabase().rpc('save_installment_plan', {
+      p_account_id: accountId,
+      p_before: before?.id ?? null,
+      p_plan: after ? installmentPlanRow.to(after) : null,
+      p_opening_change: openingChangeMinor,
+      p_add: add.map(transactionRow.to),
+      p_remove: removeIds,
+    }),
+  );
+}
+
+/** Saves one loan payment and moves the loan on to its next date, together. */
+export function saveLoanPayment(
+  previous: Account,
+  next: Account,
+  { add = [], remove: removeIds = [] }: { add?: Transaction[]; remove?: string[] },
+): Promise<void> {
+  return write(
+    requireSupabase().rpc('save_loan_payment', {
+      p_account_id: previous.id,
+      p_from: previous.nextDueDate ?? null,
+      p_to: next.nextDueDate ?? null,
       p_add: add.map(transactionRow.to),
       p_remove: removeIds,
     }),
@@ -284,6 +335,7 @@ const ACCOUNT_TYPE_ORDER: Record<Account['type'], number> = {
   bank: 1,
   wallet: 2,
   card: 3,
+  loan: 4,
 };
 
 export function sortAccountsStable(accounts: Account[]): Account[] {
@@ -316,6 +368,7 @@ export async function loadLedger(): Promise<LedgerSnapshot | null> {
     people,
     investments,
     investmentValues,
+    installmentPlans,
   ] = await Promise.all([
     requireSupabase().auth.getUser(),
     readAll<Parameters<typeof institutionRow.from>[0]>('institutions'),
@@ -328,6 +381,7 @@ export async function loadLedger(): Promise<LedgerSnapshot | null> {
     readAll<Parameters<typeof personRow.from>[0]>('people'),
     readAll<Parameters<typeof investmentRow.from>[0]>('investments'),
     readAll<Parameters<typeof investmentValueRow.from>[0]>('investment_values'),
+    readAll<Parameters<typeof installmentPlanRow.from>[0]>('installment_plans'),
     refuseWithoutCode(),
   ]);
   if (user.error) throw new Error(describeError(user.error));
@@ -346,6 +400,7 @@ export async function loadLedger(): Promise<LedgerSnapshot | null> {
       people: people.map(personRow.from),
       investments: investments.map(investmentRow.from),
       investmentValues: investmentValues.map(investmentValueRow.from),
+      installmentPlans: installmentPlans.map(installmentPlanRow.from),
     },
     savedPreferences.currency,
   );
@@ -398,6 +453,7 @@ export async function clearAllLedgerData(currency: CurrencyCode): Promise<void> 
       people: [],
       investments: [],
       investmentValues: [],
+      installmentPlans: [],
     },
     currency,
   );

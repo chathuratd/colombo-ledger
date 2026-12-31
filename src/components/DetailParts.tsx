@@ -15,7 +15,11 @@ export function useLeaveFor(onClose: () => void) {
       chosenRef.current = action;
       onClose();
     },
-    onExited: () => chosenRef.current?.(),
+    onExited: () => {
+      const chosen = chosenRef.current;
+      chosenRef.current = null;
+      chosen?.();
+    },
   };
 }
 

@@ -24,11 +24,14 @@ interface Line {
   valueOf: (point: WorthPoint) => number;
 }
 
-/** Total last, so it is drawn on top. */
-const PARTS: Line[] = [
-  { label: 'Accounts', color: 'var(--chart-accounts)', width: 2, valueOf: (p) => p.accountsMinor },
-  { label: 'Investments', color: 'var(--chart-investments)', width: 2, valueOf: (p) => p.investmentsMinor },
-];
+const ACCOUNTS: Line = { label: 'Accounts', color: 'var(--chart-accounts)', width: 2, valueOf: (p) => p.accountsMinor };
+const INVESTMENTS: Line = {
+  label: 'Investments',
+  color: 'var(--chart-investments)',
+  width: 2,
+  valueOf: (p) => p.investmentsMinor,
+};
+const LOANS: Line = { label: 'Loans', color: 'var(--chart-loans)', width: 2, valueOf: (p) => p.loansMinor };
 const TOTAL: Line = { label: 'Total', color: 'var(--text-primary)', width: 2.5, valueOf: (p) => p.totalMinor };
 
 /** Round steps that cover every value. Starts at zero unless everything is far above it. */
@@ -145,7 +148,7 @@ function WorthChart({
   );
 }
 
-/** What accounts and investments were worth together, month by month, and why it changed. */
+/** What accounts, investments and loans came to together, month by month, and why it changed. */
 export function WorthSection({
   series,
   hasInvestments,
@@ -168,8 +171,10 @@ export function WorthSection({
     series[series.length - 1];
   const { change } = active;
   const isRunning = active.monthKey === toMonthKey();
-  // Without investments the total and the accounts are the same line.
-  const lines = hasInvestments ? [...PARTS, TOTAL] : [TOTAL];
+  const hasLoans = series.some((p) => p.loansMinor !== 0);
+  const parts = [ACCOUNTS, ...(hasInvestments ? [INVESTMENTS] : []), ...(hasLoans ? [LOANS] : [])];
+  // With accounts alone, the total would be the same line. It comes last, to be drawn on top.
+  const lines = parts.length > 1 ? [...parts, TOTAL] : [TOTAL];
   const factor = 10 ** CURRENCIES[currency].decimals;
 
   const plain = (minor: number, showSign = false) =>
@@ -196,7 +201,7 @@ export function WorthSection({
           {isRunning ? `${active.label}, so far` : `End of ${active.label}`}
         </p>
         <dl className="grid grid-cols-2 sm:flex gap-x-4 gap-y-1.5 sm:gap-x-8">
-          {[TOTAL, ...(hasInvestments ? PARTS : [])].map((line) => (
+          {[TOTAL, ...lines.slice(0, -1)].map((line) => (
             <div key={line.label} className="min-w-0 max-sm:first:col-span-2">
               <dt className="text-[13px] text-ink-muted inline-flex items-center gap-1.5">
                 <span

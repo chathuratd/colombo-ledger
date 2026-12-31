@@ -96,6 +96,8 @@ Create the tables in **one** of these ways:
      Without it, everyone who turned them on gets everything in the morning.
   9. `20261231230000_two_step_sign_in.sql` lets people protect their ledger with two-step sign-in. It needs
      all the files above. Without it, Settings doesn't offer two-step sign-in.
+  10. `20270101090000_cards_and_loans.sql` adds card limits, statements, installments and loans. It needs all
+      the files above.
 - **With the Supabase CLI**, which reads `SUPABASE_DB_PASSWORD` from your terminal's environment:
 
   ```
@@ -148,8 +150,26 @@ what is in it. Nothing else can be kept in an account that a goal follows, so mo
 ## Low balances
 
 Spending, moving or investing more than an account has shows a warning, also in voice entry. It never stops
-you from saving, because an entry may be older than the money that came in. Cards don't get one, because
-their limit isn't known.
+you from saving, because an entry may be older than the money that came in. A card gets one when it would go
+over its limit, if you entered it.
+
+## Cards and installments
+
+A card can have a limit, the day its statement is made and the day it is due. All of it is optional.
+
+- **Due now** is what was on the last statement, less what has been paid since. If the bank asks for another
+  amount, correct it on the card. The correction counts until the next statement.
+- **Installments:** the purchase counts as spending in full on the day it was made. The plan only decides how
+  much of it each statement asks for. All of it takes up the limit until it is paid. A fee, or interest above
+  the price, is its own entry on the card.
+- **Safe to spend** takes off what is due now, and not newer purchases or later installments.
+- Interest on an unpaid balance isn't worked out, because every bank does it differently. Enter it yourself.
+
+## Loans and leases
+
+A loan is an account that holds what you still owe, so it lowers your total worth. Paying one moves money
+from an account to the loan. The part that was interest is spending, and is worked out from the yearly rate
+until you enter the bank's figure. Nothing else can be bought from a loan.
 
 ## Banks and companies
 
@@ -159,8 +179,8 @@ deleted once nothing uses it.
 
 ## Reminders
 
-A phone or computer can show a notification, also while the app is closed, when a bill or fixed deposit is
-due, or a budget is nearly used or has been passed. Each device is turned on under Settings, on the device
+A phone or computer can show a notification, also while the app is closed, when a bill, a card or loan
+payment or a fixed deposit is due, or a budget is nearly used or has been passed. Each device is turned on under Settings, on the device
 itself. What to be reminded of, and whether in the morning or the evening, is chosen there too and counts
 for all of a person's devices. Settings also lists what is coming up.
 

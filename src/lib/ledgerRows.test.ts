@@ -80,7 +80,7 @@ describe('preparing old data for upload', () => {
     assert.equal(lost, 1 + seed.transactions.filter((t) => t.accountId === 'acc-card' || t.toAccountId === 'acc-card').length);
     assert.equal(
       skipped.length,
-      lost + (broken.recurring.length - data.recurring.length) + (broken.budgets.length - data.budgets.length),
+      lost + (broken.recurring.length - data.recurring.length) + (broken.budgets.length - data.budgets.length) + broken.installmentPlans.length,
     );
     assert.ok(skipped.some((line) => line.includes('Bad date')));
     assert.ok(data.transactions.every((t) => t.categoryId !== 'cat-food' && t.accountId !== 'acc-card'));

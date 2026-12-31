@@ -1,5 +1,6 @@
 import { Archive, ArchiveRestore, Pencil, Plus, Scale } from 'lucide-react';
 import type { Account, CurrencyCode, Institution, Transaction } from '../types';
+import type { Credit } from '../lib/credit';
 import { computeNetWorth, countTransactionsForAccount } from '../lib/ledger';
 import { formatMinor } from '../lib/money';
 import { AccountRow } from './AccountRow';
@@ -13,13 +14,15 @@ export function AccountsView({
   transactions,
   balances,
   laterBalances,
+  credit,
   currency,
   onAddAccount,
+  onAddLoan,
   onEditAccount,
   onCorrectBalance,
   onArchiveAccount,
   onUnarchiveAccount,
-  onViewLedger,
+  onOpenAccount,
 }: {
   accounts: Account[];
   institutions: Institution[];
@@ -27,16 +30,20 @@ export function AccountsView({
   balances: Record<string, number>;
   /** With the entries dated after today counted too. */
   laterBalances: Record<string, number>;
+  credit: Credit;
   currency: CurrencyCode;
   onAddAccount: () => void;
+  onAddLoan: () => void;
   onEditAccount: (account: Account) => void;
   onCorrectBalance: (account: Account) => void;
   onArchiveAccount: (account: Account) => void;
   onUnarchiveAccount: (account: Account) => void;
-  onViewLedger: (accountId: string) => void;
+  onOpenAccount: (account: Account) => void;
 }) {
   const netWorth = computeNetWorth(accounts, balances);
-  const active = accounts.filter((a) => !a.archived);
+  // Loans are listed on their own, because the net balance doesn't include them.
+  const active = accounts.filter((a) => !a.archived && a.type !== 'loan');
+  const loans = accounts.filter((a) => !a.archived && a.type === 'loan');
   const archived = accounts.filter((a) => a.archived);
   const bankNames = Object.fromEntries(institutions.map((i) => [i.id, i.name]));
 
@@ -56,7 +63,9 @@ export function AccountsView({
       bankName={bankNames[account.institutionId ?? '']}
       currency={currency}
       actions={actions}
-      onOpen={() => onViewLedger(account.id)}
+      card={credit.cards[account.id]}
+      loan={credit.loans[account.id]}
+      onOpen={() => onOpenAccount(account)}
     />
   );
 
@@ -64,7 +73,7 @@ export function AccountsView({
     <div className={`${pageClass} max-w-[860px]`}>
       <PageHeading
         title="Accounts"
-        description="Cash, bank accounts, cards, and wallets kept in sync with your ledger."
+        description="Cash, bank accounts, cards, wallets, and loans kept in sync with your ledger."
       />
 
       {active.length === 0 ? (
@@ -115,10 +124,40 @@ export function AccountsView({
               {active.map((account) => renderRow(account, accountActions(account)))}
             </ul>
             <p className="px-1 pt-2.5 text-[13px] text-ink-muted">
-              Choose an account to see its entries.
+              Choose an account to see its entries
+              {active.some((a) => a.type === 'card') ? ', or a card to see what’s due and its installments.' : '.'}
             </p>
           </section>
         </>
+      )}
+
+      {(active.length > 0 || loans.length > 0) && (
+        <section aria-labelledby="loan-list-heading">
+          <SectionBar
+            id="loan-list-heading"
+            title="Loans and leases"
+            action={
+              <button type="button" onClick={onAddLoan} className={btnSoft}>
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                Add loan
+              </button>
+            }
+          />
+          {loans.length > 0 ? (
+            <>
+              <ul className={`${card} divide-y divide-rule overflow-hidden`}>
+                {loans.map((account) => renderRow(account, accountActions(account)))}
+              </ul>
+              <p className="px-1 pt-2.5 text-[13px] text-ink-muted">
+                Not in your net balance. Reports take them off your total worth.
+              </p>
+            </>
+          ) : (
+            <p className={`${card} p-4 text-sm text-ink-muted`}>
+              Add one to see what you still owe, and when to pay.
+            </p>
+          )}
+        </section>
       )}
 
       {archived.length > 0 && (

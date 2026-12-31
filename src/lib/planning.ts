@@ -8,7 +8,6 @@ import type {
 } from '../types.ts';
 import { shiftMonthKey, toLocalIsoDate } from './dates.ts';
 import type { Holding } from './investments.ts';
-import { accountDirection } from './ledger.ts';
 
 export type BudgetStatus = 'ok' | 'near' | 'over';
 
@@ -315,67 +314,6 @@ export function goalPlaceProblem(
   return clash.followsBalance
     ? `“${clash.name}” already counts everything in it.`
     : `“${clash.name}” is kept there too, so this goal can’t count everything in it.`;
-}
-
-export interface SafeToSpend {
-  /** Last day of this month. */
-  untilIso: string;
-  balanceMinor: number;
-  /** Bills due by then that take money out, counted once for every time they come round. */
-  billsMinor: number;
-  billCount: number;
-  /** Entries already written down for later this month that take money out. */
-  upcomingMinor: number;
-  /** Goal savings that sit in one of the accounts. */
-  goalsMinor: number;
-  /** Negative when the balance doesn't cover the rest. */
-  safeMinor: number;
-}
-
-/**
- * What is left of today's balance after everything already spoken for this month. Money still to
- * come in is left out on purpose, because it may be late.
- */
-export function computeSafeToSpend(
-  balanceMinor: number,
-  recurring: RecurringRule[],
-  transactions: Transaction[],
-  goals: SavingsGoal[],
-  todayIso: string,
-): SafeToSpend {
-  const [y, m] = todayIso.split('-').map(Number);
-  const untilIso = toLocalIsoDate(new Date(y, m, 0));
-
-  let billsMinor = 0;
-  let billCount = 0;
-  for (const rule of recurring) {
-    if (!rule.active || rule.type !== 'expense') continue;
-    let due = rule.nextDueDate;
-    while (due <= untilIso) {
-      billsMinor += rule.amountMinor;
-      billCount += 1;
-      const next = advanceDueDate(due, rule.frequency, rule.dueDay);
-      if (next <= due) break;
-      due = next;
-    }
-  }
-
-  let upcomingMinor = 0;
-  for (const tx of transactions) {
-    if (tx.date <= todayIso || tx.date > untilIso || tx.type === 'transfer') continue;
-    if (accountDirection(tx.type) < 0) upcomingMinor += tx.amountMinor;
-  }
-
-  const goalsMinor = goals.reduce((sum, g) => sum + (g.accountId ? g.savedMinor : 0), 0);
-  return {
-    untilIso,
-    balanceMinor,
-    billsMinor,
-    billCount,
-    upcomingMinor,
-    goalsMinor,
-    safeMinor: balanceMinor - billsMinor - upcomingMinor - goalsMinor,
-  };
 }
 
 export interface GoalProgress {

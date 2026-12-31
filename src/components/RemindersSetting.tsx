@@ -106,7 +106,7 @@ export function RemindersSetting({ data }: { data: ReminderData }) {
         )}
         <p className="text-[13px] text-ink-muted leading-snug">
           {(state && WHY_NOT[state.kind]) ||
-            'Once a day at most, for bills, fixed deposits and budgets. They show names, but never amounts.'}
+            'Once a day at most, for bills, card and loan payments, fixed deposits and budgets. They show names, but never amounts.'}
         </p>
         {error && <FieldError>{error}</FieldError>}
         <p role="status" className={notice || busy === 'switching' ? 'text-[13px] font-medium text-ink-secondary' : 'sr-only'}>

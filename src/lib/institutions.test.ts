@@ -68,8 +68,8 @@ describe('one list of institutions', () => {
   it('finds names whatever the capitals, and says what is inside', () => {
     assert.equal(findInstitutionByName([HNB, NDB], ' hnb ')?.id, 'hnb');
     assert.equal(findInstitutionByName([HNB], 'NDB'), undefined);
-    assert.equal(describeContents(2, INVESTMENTS), '2 accounts · 1 deposit · 2 investments');
-    assert.equal(describeContents(0, []), '');
+    assert.equal(describeContents([{ type: 'bank' }, { type: 'card' }, { type: 'loan' }], INVESTMENTS), '2 accounts · 1 loan · 1 deposit · 2 investments');
+    assert.equal(describeContents([], []), '');
     for (const [name, initials] of [['HNB', 'HNB'], ['Sampath Bank', 'SB'], ['commercial', 'C'], ['Bank of Ceylon', 'BO'], ['  NDB Wealth ', 'NW']]) {
       assert.equal(initialsOf(name), initials, name);
     }
@@ -85,7 +85,7 @@ describe('one list of institutions', () => {
 
 describe('saving and backups', () => {
   const ledger = (patch: Partial<LedgerData>): LedgerData => ({
-    institutions: [], accounts: [], categories: [], transactions: [], budgets: [], recurring: [], goals: [], people: [], investments: [], investmentValues: [], ...patch,
+    institutions: [], accounts: [], categories: [], transactions: [], budgets: [], recurring: [], goals: [], people: [], investments: [], investmentValues: [], installmentPlans: [], ...patch,
   });
 
   it('clears what the database would refuse', () => {
@@ -139,7 +139,7 @@ describe('saving and backups', () => {
 
     const same = open(() => {});
     assert.ok(same.ok);
-    assert.equal(same.backup.version, 7);
+    assert.equal(same.backup.version, 8);
     assert.deepEqual(same.backup.data.institutions, seed.institutions);
     assert.deepEqual(same.backup.data.investments, seed.investments);
 

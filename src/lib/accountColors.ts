@@ -21,6 +21,7 @@ const COLOR_BY_TYPE: Record<AccountType, AccountColor> = {
   bank: 'blue',
   wallet: 'violet',
   card: 'clay',
+  loan: 'plum',
 };
 
 export function accountColorOf(account: { type: AccountType; color?: unknown }): AccountColor {

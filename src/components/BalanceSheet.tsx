@@ -29,14 +29,16 @@ export function BalanceSheet({
 }) {
   // Kept as it was on opening, so nothing shifts while the sheet closes after saving.
   const [balanceMinor] = useState(currentBalanceMinor);
-  const [initialInput] = useState(balanceMinor < 0 ? '-' : '');
+  // What is owed on a loan is typed in without a minus.
+  const isLoan = account.type === 'loan';
+  const [initialInput] = useState(balanceMinor < 0 && !isLoan ? '-' : '');
   const [input, setInput] = useState(initialInput);
   const [picked, setPicked] = useState<Partial<Record<CategoryKind, string>>>({});
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const parsed = parseMoneyToMinor(input, currency, { allowNegative: true, allowZero: true });
-  const difference = parsed.ok ? parsed.minor - balanceMinor : 0;
+  const parsed = parseMoneyToMinor(input, currency, { allowNegative: !isLoan, allowZero: true });
+  const difference = parsed.ok ? (isLoan ? -parsed.minor : parsed.minor) - balanceMinor : 0;
   const kind: CategoryKind = difference < 0 ? 'expense' : 'income';
   const categoryId = picked[kind] ?? fallbackCategory(categories, kind);
 
@@ -61,17 +63,23 @@ export function BalanceSheet({
       onClose={onClose}
       isDirty={!saving && input !== initialInput}
       title="Correct balance"
-      description={`${account.name} has ${formatMinor(balanceMinor, currency)} in the app`}
+      description={
+        isLoan
+          ? `${account.name} has ${formatMinor(Math.max(0, -balanceMinor), currency)} left to pay in the app`
+          : `${account.name} has ${formatMinor(balanceMinor, currency)} in the app`
+      }
       closeLabel="Close balance form"
       onSubmit={() => void submit()}
       footer={<SheetActions onCancel={onClose} saving={saving} label="Correct balance" />}
     >
       {errorMessage && <FieldError>{errorMessage}</FieldError>}
       <Field
-        label={`What it really has (${CURRENCIES[currency].code})`}
+        label={`${isLoan ? 'What you still owe' : 'What it really has'} (${CURRENCIES[currency].code})`}
         error={error}
         hint={
-          account.type === 'card'
+          isLoan
+            ? 'Look it up on your statement, or ask the lender.'
+            : account.type === 'card'
             ? 'For money you owe on the card, keep the minus in front.'
             : 'Count your cash, or look it up in your bank’s app.'
         }
@@ -82,6 +90,7 @@ export function BalanceSheet({
             value={input}
             currency={currency}
             large
+            unsigned={isLoan}
             onChange={(value) => {
               setInput(value);
               setError('');
@@ -96,7 +105,7 @@ export function BalanceSheet({
             <span className="tabular-nums font-semibold">
               {formatMinor(Math.abs(difference), currency)}
             </span>{' '}
-            {difference < 0 ? 'less' : 'more'} than the app has. It’s added as an{' '}
+            {difference < 0 === isLoan ? 'more' : 'less'} than the app has. It’s added as an{' '}
             {difference < 0 ? 'expense' : 'income entry'} dated today.
           </p>
           <Field label="Category">

@@ -38,6 +38,21 @@ describe('Total worth over time', () => {
     assert.deepEqual(series({ endMonthKey: '2025-06' }), []);
   });
 
+  it('takes off what is owed on a loan, and counts only its interest as spending', () => {
+    const loan: Account = { ...account('lease', -500_000), type: 'loan' };
+    const points = series({
+      accounts: [account('bank', 100_000), loan],
+      transactions: [
+        entry('transfer', '2026-02-10', 30_000, { toAccountId: 'lease' }),
+        entry('expense', '2026-02-10', 5_000, { accountId: 'lease' }),
+      ],
+    });
+    assert.deepEqual(points.map((p) => p.accountsMinor), [100_000, 70_000, 70_000, 70_000]);
+    assert.deepEqual(points.map((p) => p.loansMinor), [-500_000, -475_000, -475_000, -475_000]);
+    assert.deepEqual(points.map((p) => p.totalMinor), [-400_000, -405_000, -405_000, -405_000]);
+    assert.equal(points[1].change.leftOverMinor, -5_000);
+  });
+
   it('counts entries in the month they happened, and none dated later than today', () => {
     const points = series({
       transactions: [

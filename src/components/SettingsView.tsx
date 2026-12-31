@@ -25,6 +25,7 @@ import {
   type Category,
   type CategoryKind,
   type CurrencyCode,
+  type InstallmentPlan,
   type Institution,
   type Investment,
   type InvestmentValue,
@@ -419,6 +420,7 @@ export function SettingsView({
   people,
   investments,
   investmentValues,
+  installmentPlans,
   transactionCountByCategory,
   onCurrencyChange,
   onThemeChange,
@@ -447,6 +449,7 @@ export function SettingsView({
   people: Person[];
   investments: Investment[];
   investmentValues: InvestmentValue[];
+  installmentPlans: InstallmentPlan[];
   transactionCountByCategory: Record<string, number>;
   onCurrencyChange: (code: CurrencyCode) => void;
   onThemeChange: (mode: ThemeMode) => void;
@@ -531,6 +534,7 @@ export function SettingsView({
         people,
         investments,
         investmentValues,
+        installmentPlans,
         settings: { id: 'app', currency, theme, seeded: true },
       }),
       'application/json',
@@ -680,7 +684,9 @@ export function SettingsView({
       <section aria-labelledby="reminders-heading">
         <SectionBar id="reminders-heading" title="Reminders" />
         <div className={`${card} p-4 sm:p-5 space-y-5`}>
-          <RemindersSetting data={{ recurring, investments, budgets, categories, transactions }} />
+          <RemindersSetting
+            data={{ recurring, accounts, installmentPlans, investments, budgets, categories, transactions }}
+          />
         </div>
       </section>
 

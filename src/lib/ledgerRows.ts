@@ -2,6 +2,7 @@ import type {
   Account,
   Budget,
   Category,
+  InstallmentPlan,
   Institution,
   Investment,
   InvestmentValue,
@@ -33,6 +34,7 @@ export interface LedgerData {
   people: Person[];
   investments: Investment[];
   investmentValues: InvestmentValue[];
+  installmentPlans: InstallmentPlan[];
 }
 
 /* Database rows, as in supabase/migrations. The database fills in user_id itself. */
@@ -56,6 +58,30 @@ export interface AccountRow {
   note: Nullable<string>;
   archived: boolean;
   institution_id: Nullable<string>;
+  credit_limit_minor: Nullable<number>;
+  statement_day: Nullable<number>;
+  due_day: Nullable<number>;
+  statement_date: Nullable<string>;
+  statement_minor: Nullable<number>;
+  payment_minor: Nullable<number>;
+  interest_rate_bps: Nullable<number>;
+  next_due_date: Nullable<string>;
+  final_due_date: Nullable<string>;
+  reminder_days_before: Nullable<number>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InstallmentPlanRow {
+  id: string;
+  account_id: string;
+  transaction_id: Nullable<string>;
+  name: string;
+  amount_minor: number;
+  total_minor: number;
+  months: number;
+  first_date: string;
+  ended_on: Nullable<string>;
   created_at: string;
   updated_at: string;
 }
@@ -176,8 +202,8 @@ function timestamp(value: unknown): string {
   return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
 }
 
-const orNull = (value: string | undefined): Nullable<string> => value || null;
-const orUndefined = (value: Nullable<string>): string | undefined => value ?? undefined;
+const orNull = <T>(value: T | undefined): Nullable<T> => value || null;
+const orUndefined = <T>(value: Nullable<T>): T | undefined => value ?? undefined;
 
 export const institutionRow = {
   to: (i: Institution): InstitutionRow => ({
@@ -196,6 +222,43 @@ export const institutionRow = {
   }),
 };
 
+/** Leaves out details that belong to another kind of account, which the database refuses. */
+export function withOwnDetails(account: Account): Account {
+  const isCard = account.type === 'card';
+  const isLoan = account.type === 'loan';
+  const dated = isCard && Boolean(account.statementDay && account.dueDay);
+  const corrected = dated && Boolean(account.statementDate) && account.statementMinor !== undefined;
+  const next = isLoan ? account.nextDueDate : undefined;
+  return {
+    ...account,
+    institutionId: accountSupportsInstitution(account.type) ? account.institutionId : undefined,
+    creditLimitMinor: isCard ? account.creditLimitMinor : undefined,
+    statementDay: dated ? account.statementDay : undefined,
+    dueDay: dated || isLoan ? account.dueDay : undefined,
+    statementDate: corrected ? account.statementDate : undefined,
+    statementMinor: corrected ? account.statementMinor : undefined,
+    paymentMinor: isLoan ? account.paymentMinor : undefined,
+    interestRateBps: isLoan ? account.interestRateBps : undefined,
+    nextDueDate: next,
+    finalDueDate: isLoan ? account.finalDueDate : undefined,
+    reminderDaysBefore: dated || isLoan ? account.reminderDaysBefore : undefined,
+  };
+}
+
+const accountDetails = (a: Account) => ({
+  institution_id: orNull(a.institutionId),
+  credit_limit_minor: orNull(a.creditLimitMinor),
+  statement_day: orNull(a.statementDay),
+  due_day: orNull(a.dueDay),
+  statement_date: orNull(a.statementDate),
+  statement_minor: a.statementMinor ?? null,
+  payment_minor: orNull(a.paymentMinor),
+  interest_rate_bps: orNull(a.interestRateBps),
+  next_due_date: orNull(a.nextDueDate),
+  final_due_date: orNull(a.finalDueDate),
+  reminder_days_before: a.reminderDaysBefore ?? null,
+});
+
 export const accountRow = {
   to: (a: Account): AccountRow => ({
     id: a.id,
@@ -205,7 +268,7 @@ export const accountRow = {
     opening_balance_minor: a.openingBalanceMinor,
     note: orNull(a.note),
     archived: Boolean(a.archived),
-    institution_id: accountSupportsInstitution(a.type) ? orNull(a.institutionId) : null,
+    ...accountDetails(withOwnDetails(a)),
     created_at: timestamp(a.createdAt),
     updated_at: timestamp(a.updatedAt),
   }),
@@ -218,6 +281,45 @@ export const accountRow = {
     note: orUndefined(r.note),
     archived: r.archived,
     institutionId: orUndefined(r.institution_id),
+    creditLimitMinor: orUndefined(r.credit_limit_minor),
+    statementDay: orUndefined(r.statement_day),
+    dueDay: orUndefined(r.due_day),
+    statementDate: orUndefined(r.statement_date),
+    statementMinor: r.statement_minor ?? undefined,
+    paymentMinor: orUndefined(r.payment_minor),
+    interestRateBps: orUndefined(r.interest_rate_bps),
+    nextDueDate: orUndefined(r.next_due_date),
+    finalDueDate: orUndefined(r.final_due_date),
+    reminderDaysBefore: r.reminder_days_before ?? undefined,
+    createdAt: timestamp(r.created_at),
+    updatedAt: timestamp(r.updated_at),
+  }),
+};
+
+export const installmentPlanRow = {
+  to: (p: InstallmentPlan): InstallmentPlanRow => ({
+    id: p.id,
+    account_id: p.accountId,
+    transaction_id: orNull(p.transactionId),
+    name: p.name,
+    amount_minor: p.amountMinor,
+    total_minor: p.totalMinor,
+    months: p.months,
+    first_date: p.firstDate,
+    ended_on: orNull(p.endedOn),
+    created_at: timestamp(p.createdAt),
+    updated_at: timestamp(p.updatedAt),
+  }),
+  from: (r: InstallmentPlanRow): InstallmentPlan => ({
+    id: r.id,
+    accountId: r.account_id,
+    transactionId: orUndefined(r.transaction_id),
+    name: r.name,
+    amountMinor: r.amount_minor,
+    totalMinor: r.total_minor,
+    months: r.months,
+    firstDate: r.first_date,
+    endedOn: orUndefined(r.ended_on),
     createdAt: timestamp(r.created_at),
     updatedAt: timestamp(r.updated_at),
   }),
@@ -469,6 +571,7 @@ export function toLedgerPayload(data: LedgerData) {
     people: data.people.map(personRow.to),
     investments: data.investments.map(investmentRow.to),
     investment_values: data.investmentValues.map(investmentValueRow.to),
+    installment_plans: data.installmentPlans.map(installmentPlanRow.to),
   };
 }
 
@@ -518,6 +621,24 @@ export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped:
     return !problem;
   });
 
+  const cardIds = new Set(data.accounts.filter((a) => a.type === 'card').map((a) => a.id));
+  const purchaseIds = new Set(
+    transactions.filter((t) => t.type === 'expense' && cardIds.has(t.accountId)).map((t) => t.id),
+  );
+  const planned = new Set<string>();
+  const plans = data.installmentPlans.filter((p) => {
+    const problem = !cardIds.has(p.accountId)
+      ? 'its card no longer exists'
+      : !isCalendarDate(p.firstDate)
+        ? 'its date isn’t valid'
+        : p.transactionId && planned.has(p.transactionId)
+          ? 'its purchase already has installments'
+          : '';
+    if (problem) skipped.push(`Installments “${p.name}”: ${problem}`);
+    else if (p.transactionId) planned.add(p.transactionId);
+    return !problem;
+  });
+
   // One budget per category and month: the latest wins.
   const budgetByKey = new Map<string, Budget>();
   for (const b of data.budgets) {
@@ -534,12 +655,20 @@ export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped:
     skipped,
     data: {
       institutions,
-      accounts: data.accounts.map((a) => ({
-        ...a,
-        color: accountColorOf(a),
-        archived: Boolean(a.archived),
-        institutionId: accountSupportsInstitution(a.type) ? keptId(a.institutionId) : undefined,
-      })),
+      accounts: data.accounts.map((a) =>
+        withOwnDetails({
+          ...a,
+          color: accountColorOf(a),
+          archived: Boolean(a.archived),
+          institutionId: keptId(a.institutionId),
+          statementDate: isCalendarDate(a.statementDate) ? a.statementDate : undefined,
+          nextDueDate: isCalendarDate(a.nextDueDate) ? a.nextDueDate : undefined,
+          finalDueDate:
+            isCalendarDate(a.finalDueDate) && !(a.nextDueDate && a.finalDueDate < a.nextDueDate)
+              ? a.finalDueDate
+              : undefined,
+        }),
+      ),
       categories: data.categories,
       transactions: transactions.map((t) => ({
         ...t,
@@ -598,6 +727,11 @@ export function prepareForUpload(data: LedgerData): { data: LedgerData; skipped:
       investmentValues: data.investmentValues.filter(
         (v) => investmentIds.has(v.investmentId) && isCalendarDate(v.date),
       ),
+      installmentPlans: plans.map((p) => ({
+        ...p,
+        transactionId: p.transactionId && purchaseIds.has(p.transactionId) ? p.transactionId : undefined,
+        endedOn: isCalendarDate(p.endedOn) ? p.endedOn : undefined,
+      })),
       goals: data.goals.map((g) => {
         const accountId = g.accountId && accountIds.has(g.accountId) ? g.accountId : undefined;
         const investmentId = accountId || !g.followsBalance ? undefined : knownInvestment(g.investmentId);

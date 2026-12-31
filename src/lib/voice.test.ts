@@ -6,6 +6,8 @@ import {
   recordingProblem,
   splitTranscriptByPhrase,
   validateVoiceDraftItem,
+  type RawServerVoiceItem,
+  type VoiceDraftItem,
 } from './voice';
 import type { Account, Category, Person, Transaction } from '../types';
 
@@ -222,4 +224,45 @@ test('a recording with no sound in it is never sent', () => {
   assert.match(recordingProblem(110, 50) ?? '', /too short/);
   assert.match(recordingProblem(9000, 300) ?? '', /too short/);
   assert.equal(recordingProblem(32174, 2000), null);
+});
+
+test('installments are only for something bought on a card', () => {
+  const withCard: Account[] = [
+    { ...accounts[1], id: 'acc-loan', name: 'Car lease', type: 'loan', openingBalanceMinor: -5_000_000 },
+    ...accounts,
+    { ...accounts[1], id: 'acc-card', name: 'Visa', type: 'card' },
+  ];
+  const say = (extra: RawServerVoiceItem) =>
+    normalizeVoiceItems(
+      [{ type: 'expense', amountMinor: 12_000_000, accountId: 'acc-card', categoryId: 'cat-food', date: '2026-12-28', note: 'Phone', installmentMonths: 12, ...extra }],
+      withCard, categories, people, 'LKR', '2026-12-28',
+    )[0];
+  const check = (draft: VoiceDraftItem) => validateVoiceDraftItem(draft, 'LKR', withCard, categories);
+
+  assert.equal(check(say({})).months, 12);
+  assert.equal(check(say({ accountId: 'acc-bank' })).months, undefined);
+  assert.equal(check(say({ type: 'income', categoryId: 'cat-repay' })).months, undefined);
+  for (const odd of [1, 0, -3, 2.5, 1000, '12', null]) assert.equal(say({ installmentMonths: odd }).monthsInput, '');
+  assert.match(check({ ...say({}), monthsInput: 'abc' }).errors.months ?? '', /months, or leave it blank/);
+  assert.ok(check({ ...say({}), monthsInput: '' }).ready);
+});
+
+test('nothing is spent from a loan, but it can be paid', () => {
+  const loan: Account = { ...accounts[1], id: 'acc-loan', name: 'Car lease', type: 'loan', openingBalanceMinor: -5_000_000 };
+  const all = [loan, ...accounts];
+  const say = (raw: RawServerVoiceItem) =>
+    normalizeVoiceItems([{ amountMinor: 3_400_000, date: '2026-12-28', note: 'Lease', ...raw }], all, categories, people, 'LKR', '2026-12-28')[0];
+
+  const spent = say({ type: 'expense', accountId: 'acc-loan', categoryId: 'cat-food' });
+  assert.equal(spent.accountId, 'acc-cash');
+  assert.ok(spent.uncertainFields.includes('account'));
+  assert.equal(validateVoiceDraftItem({ ...spent, accountId: 'acc-loan' }, 'LKR', all, categories).errors.account, 'Choose an account.');
+
+  const paid = say({ type: 'transfer', accountId: 'acc-bank', toAccountId: 'acc-loan' });
+  assert.deepEqual([paid.accountId, paid.toAccountId], ['acc-bank', 'acc-loan']);
+  assert.ok(validateVoiceDraftItem(paid, 'LKR', all, categories).ready);
+  // Where it was paid from wasn't said.
+  const half = say({ type: 'transfer', toAccountId: 'acc-loan' });
+  assert.deepEqual([half.accountId, half.toAccountId], ['acc-cash', 'acc-loan']);
+  assert.ok(half.uncertainFields.includes('account'));
 });

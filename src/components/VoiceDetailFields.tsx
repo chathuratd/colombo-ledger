@@ -125,7 +125,7 @@ export function VoiceAccountFields({ item, errors, institutions, onChange }: Pro
             value={item.accountType}
             onChange={(e) => onChange({ accountType: e.target.value as AccountType })}
           >
-            {(Object.keys(ACCOUNT_TYPE_LABELS) as AccountType[]).map((type) => (
+            {(Object.keys(ACCOUNT_TYPE_LABELS) as AccountType[]).filter((type) => type !== 'loan').map((type) => (
               <option key={type} value={type}>
                 {ACCOUNT_TYPE_LABELS[type]}
               </option>

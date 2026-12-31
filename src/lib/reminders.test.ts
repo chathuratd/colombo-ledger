@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { isPushAddress } from '../../server/reminders.ts';
-import type { Investment, RecurringRule, Transaction } from '../types.ts';
+import type { Account, InstallmentPlan, Investment, RecurringRule, Transaction } from '../types.ts';
 import {
   comingReminders, findReminders, nextCheck, reminderChoicesRow, SEND_HOUR_UTC, toNotification, USUAL_CHOICES,
   type ReminderChoices, type ReminderData,
@@ -24,7 +24,7 @@ const spent = (amountMinor: number, date = '2026-12-05'): Transaction => ({
   note: '', ...stamps,
 });
 const data = (extra: Partial<ReminderData>): ReminderData => ({
-  recurring: [], investments: [], transactions: [],
+  recurring: [], accounts: [], installmentPlans: [], investments: [], transactions: [],
   categories: [{ id: 'food', name: 'Food', kind: 'expense', isDefault: true, createdAt: at }],
   budgets: [{ id: 'b', categoryId: 'food', month: '2026-10', limitMinor: 1000, ...stamps }],
   ...extra,
@@ -168,4 +168,64 @@ test('coming up says exactly what the daily checks then send', () => {
 test('notifications only ever go to the browser makers', () => {
   for (const ok of ['https://fcm.googleapis.com/fcm/send/x', 'https://updates.push.services.mozilla.com/w/1', 'https://web.push.apple.com/a', 'https://wns2-pn1p.notify.windows.com/w/?token=a']) assert.ok(isPushAddress(ok), ok);
   for (const no of ['http://fcm.googleapis.com/x', 'https://evilgoogleapis.com/x', 'https://fcm.googleapis.com.evil.test/x', 'https://127.0.0.1/x', 'https://169.254.169.254/latest', 'https://fcm.googleapis.com:8443/x', 'https://user@evil.test/fcm.googleapis.com', 'x', '']) assert.ok(!isPushAddress(no), no);
+});
+
+test('a card is mentioned while its statement is unpaid, and a loan before its payment', () => {
+  const visa: Account = {
+    id: 'visa', name: 'Visa', type: 'card', color: 'blue', openingBalanceMinor: 0, archived: false,
+    creditLimitMinor: 30_000_000, statementDay: 18, dueDay: 5, reminderDaysBefore: 3, ...stamps,
+  };
+  const lease: Account = {
+    id: 'lease', name: 'Car lease', type: 'loan', color: 'plum', openingBalanceMinor: -90_000_000, archived: false,
+    paymentMinor: 3_400_000, nextDueDate: '2027-01-10', dueDay: 10, reminderDaysBefore: 2, ...stamps,
+  };
+  const bought: Transaction = { ...spent(2_500_000, '2026-12-10'), id: 'buy', accountId: 'visa' };
+  const paid: Transaction = {
+    id: 'paid', type: 'transfer', amountMinor: 2_500_000, accountId: 'bank', toAccountId: 'visa',
+    date: '2027-01-03', note: '', ...stamps,
+  };
+  const card = { accounts: [visa], transactions: [bought] };
+  assert.deepEqual(texts(card, '2027-01-01'), []);
+  assert.deepEqual(texts(card, '2027-01-02'), ['Visa payment is due in 3 days']);
+  assert.deepEqual(texts(card, '2027-01-05'), ['Visa payment is due today']);
+  assert.deepEqual(texts(card, '2027-01-07'), ['Visa payment was due 2 days ago']);
+  assert.deepEqual(texts({ accounts: [visa], transactions: [bought, paid] }, '2027-01-05'), []);
+  assert.deepEqual(texts({ accounts: [{ ...visa, archived: true }], transactions: [bought] }, '2027-01-05'), []);
+  const days = ['2027-01-02', '2027-01-03', '2027-01-05', '2027-01-06', '2027-01-07'];
+  assert.equal(new Set(days.flatMap((d) => keys(card, d))).size, 3, 'three notifications in all');
+
+  // Only this month's part of a purchase in installments is asked for.
+  const plan: InstallmentPlan = {
+    id: 'p', accountId: 'visa', transactionId: 'buy', name: 'Phone', amountMinor: 2_500_000, totalMinor: 2_500_000,
+    months: 5, firstDate: '2027-01-18', ...stamps,
+  };
+  assert.deepEqual(texts({ ...card, installmentPlans: [plan] }, '2027-01-05'), []);
+  assert.deepEqual(texts({ ...card, installmentPlans: [plan] }, '2027-02-05'), ['Visa payment is due today']);
+
+  assert.deepEqual(texts({ accounts: [lease] }, '2027-01-07'), []);
+  assert.deepEqual(texts({ accounts: [lease] }, '2027-01-08'), ['Car lease payment is due in 2 days']);
+
+  const off = { ...USUAL_CHOICES, cards: false };
+  assert.deepEqual(findReminders(data(card), '2027-01-05', off), []);
+  const [found] = findReminders(data(card), '2027-01-05');
+  assert.doesNotMatch(JSON.stringify(toNotification([found])), /25,?000|2500000/, 'no amounts on a locked phone');
+});
+
+test('coming reminders include card and loan payments', () => {
+  const visa: Account = {
+    id: 'visa', name: 'Visa', type: 'card', color: 'blue', openingBalanceMinor: -1_000_000, archived: false,
+    statementDay: 18, dueDay: 5, reminderDaysBefore: 3, ...stamps,
+  };
+  const now = new Date(2026, 11, 30, 20);
+  const coming = comingReminders(data({ accounts: [visa] }), USUAL_CHOICES, new Set(), now);
+  assert.deepEqual(
+    coming.map(({ date, reminder }) => [date, reminder.name, reminder.dueDate]),
+    [['2027-01-02', 'Visa', '2027-01-05']],
+  );
+});
+
+test('choices saved before cards could be chosen still include them', () => {
+  const row = { bills: false, deposits: true, budgets_near: true, budgets_over: true, send_at: 'morning' as const };
+  assert.equal(reminderChoicesRow.from(row).cards, true);
+  assert.equal(reminderChoicesRow.from({ ...row, cards: false }).cards, false);
 });

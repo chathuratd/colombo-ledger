@@ -1,4 +1,10 @@
-import { AlertCircle, Mic, Repeat2, Trash2 } from 'lucide-react';
+import {
+  AlertCircle,
+  Layers,
+  Mic,
+  Repeat2,
+  Trash2,
+} from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   CURRENCIES,
@@ -28,7 +34,8 @@ import {
 } from '../lib/ledger';
 import { averageCostE4, type Holding } from '../lib/investments';
 import { tradeLabels } from '../lib/investmentText';
-import { hasOwnMoney, lowBalanceText, type BalanceFor } from '../lib/lowBalance';
+import { LOAN_TRANSFER_HINT, type PlanInfo } from '../lib/credit';
+import { lowBalanceText, spendableMinor, type BalanceFor } from '../lib/lowBalance';
 import { formatMinor, minorToInputString, parseMoneyToMinor } from '../lib/money';
 import { describeOwedBalance } from '../lib/owedText';
 import {
@@ -41,6 +48,8 @@ import {
   scaledToInputString,
   type TradeField,
 } from '../lib/units';
+import { planText } from './CreditDetailsSheet';
+import { useLeaveFor } from './DetailParts';
 import { ChipPicker } from './ChipPicker';
 import { Sheet } from './Sheet';
 import { btnDanger, btnPrimary, btnSecondary, btnSoft, Field, Segmented } from './ui';
@@ -99,6 +108,8 @@ export function TransactionDrawer({
   onSave,
   onRepeat,
   onDelete,
+  planFor,
+  onOpenInstallments,
 }: {
   isOpen: boolean;
   mode: 'create' | 'edit';
@@ -147,7 +158,12 @@ export function TransactionDrawer({
   /** Adds the opened entry again, dated today. */
   onRepeat: (id: string) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
+  /** The installments a saved entry belongs to. */
+  planFor: (id: string) => PlanInfo | undefined;
+  /** Opens them, or the form to convert the entry. */
+  onOpenInstallments: (id: string) => void;
 }) {
+  const { leaveFor, onExited } = useLeaveFor(onClose);
   const [draft, setDraft] = useState<TransactionDraft>(initialDraft);
   const [tradeOrder, setTradeOrder] = useState<TradeField[]>(() => firstTradeOrder(mode));
   const [errors, setErrors] = useState<TransactionValidationResult['errors']>({});
@@ -174,6 +190,10 @@ export function TransactionDrawer({
   const usableAccounts = accounts.filter(
     (a) => !a.archived || a.id === initialDraft.accountId || a.id === initialDraft.toAccountId,
   );
+  // Nothing is spent from a loan, so it only takes part in transfers.
+  const offeredAccounts = usableAccounts.filter(
+    (a) => a.type !== 'loan' || draft.type === 'transfer' || a.id === initialDraft.accountId,
+  );
   const todayIso = toLocalIsoDate();
   const yesterdayIso = shiftIsoDate(todayIso, -1);
 
@@ -192,7 +212,11 @@ export function TransactionDrawer({
     if (nextType === 'transfer' && (!toAccountId || toAccountId === draft.accountId)) {
       toAccountId = usableAccounts.find((a) => a.id !== draft.accountId)?.id ?? '';
     }
-    const next = { ...draft, type: nextType, categoryId, toAccountId };
+    let { accountId } = draft;
+    if (nextType !== 'transfer' && accounts.some((a) => a.id === accountId && a.type === 'loan')) {
+      accountId = usableAccounts.find((a) => a.type !== 'loan')?.id ?? '';
+    }
+    const next = { ...draft, type: nextType, accountId, categoryId, toAccountId };
     if (isTradeType(nextType)) {
       if (!tradeType) chooseInvestment(draft.investmentId || investments[0]?.id || '', next);
     } else {
@@ -243,7 +267,9 @@ export function TransactionDrawer({
 
   const account = accounts.find((a) => a.id === draft.accountId);
   const isMoneyOut = accountDirection(draft.type) < 0;
-  const availableMinor = isMoneyOut ? balanceFor(draft.accountId, draft.date, draft.id) : undefined;
+  const balanceMinor = isMoneyOut ? balanceFor(draft.accountId, draft.date, draft.id) : undefined;
+  const availableMinor =
+    account && balanceMinor !== undefined ? spendableMinor(account, balanceMinor) : undefined;
   const lowBalance = (() => {
     const amount = parseMoneyToMinor(draft.amountInput, currency);
     // A saved entry is only checked once something that matters here was changed.
@@ -251,7 +277,7 @@ export function TransactionDrawer({
       mode === 'edit' &&
       (['type', 'amountInput', 'accountId', 'date'] as const).every((key) => draft[key] === initialDraft[key]);
     return isMoneyOut && amount.ok && !isSame
-      ? lowBalanceText(account, availableMinor, amount.minor, currency)
+      ? lowBalanceText(account, balanceMinor, amount.minor, currency)
       : '';
   })();
 
@@ -402,7 +428,7 @@ export function TransactionDrawer({
     setSubmitting(false);
   }
 
-  const hasAccounts = usableAccounts.length > 0;
+  const hasAccounts = offeredAccounts.length > 0;
   const needsSecondAccountForTransfer = draft.type === 'transfer' && usableAccounts.length < 2;
 
   const saveDisabled = submitting || !hasAccounts || needsSecondAccountForTransfer;
@@ -411,7 +437,13 @@ export function TransactionDrawer({
       ? JSON.stringify(draft) !== JSON.stringify(initialDraft)
       : draft.amountInput.trim() !== '' || draft.unitsInput.trim() !== '' || draft.note.trim() !== '';
 
-  const accountOptions = usableAccounts.map((acc) => (
+  const isSavedOnCard =
+    mode === 'edit' &&
+    initialDraft.type === 'expense' &&
+    accounts.some((a) => a.id === initialDraft.accountId && a.type === 'card');
+  const plan = isSavedOnCard && draft.id ? planFor(draft.id) : undefined;
+
+  const accountOptions = offeredAccounts.map((acc) => (
     <option key={acc.id} value={acc.id}>
       {acc.name}
     </option>
@@ -421,6 +453,7 @@ export function TransactionDrawer({
     <Sheet
       open={isOpen}
       onClose={onClose}
+      onExited={onExited}
       isDirty={isDirty && !submitting}
       variant="side"
       title={mode === 'edit' ? 'Edit entry' : 'Add entry'}
@@ -696,10 +729,10 @@ export function TransactionDrawer({
           label={draft.type === 'transfer' ? 'From account' : 'Account'}
           error={errors.account}
           hint={
-            mode === 'create' && account && hasOwnMoney(account) && availableMinor !== undefined
+            mode === 'create' && account && availableMinor !== undefined
               ? availableMinor >= 0
                 ? `${formatMinor(availableMinor, currency)} available`
-                : `${formatMinor(-availableMinor, currency)} below zero`
+                : `${formatMinor(-availableMinor, currency)} ${account.type === 'card' ? 'over its limit' : 'below zero'}`
               : undefined
           }
         >
@@ -712,7 +745,7 @@ export function TransactionDrawer({
                 if (errors.account) setErrors({ ...errors, account: undefined });
               }}
             >
-              {!usableAccounts.some((a) => a.id === draft.accountId) && (
+              {!offeredAccounts.some((a) => a.id === draft.accountId) && (
                 <option value="">{hasAccounts ? 'Choose account' : 'No accounts'}</option>
               )}
               {accountOptions}
@@ -721,7 +754,15 @@ export function TransactionDrawer({
         </Field>
 
         {draft.type === 'transfer' && (
-          <Field label="To account" error={errors.toAccount}>
+          <Field
+            label="To account"
+            error={errors.toAccount}
+            hint={
+              accounts.some((a) => a.id === draft.toAccountId && a.type === 'loan')
+                ? LOAN_TRANSFER_HINT
+                : undefined
+            }
+          >
             {(control) => (
               <select
                 {...control}
@@ -797,6 +838,18 @@ export function TransactionDrawer({
             />
           )}
         </Field>
+
+        {/* Works on what is saved, so it steps aside while there are unsaved changes. */}
+        {isSavedOnCard && !isDirty && (
+          <button
+            type="button"
+            onClick={() => leaveFor(() => onOpenInstallments(draft.id!))}
+            className={`${btnSecondary} w-full`}
+          >
+            <Layers className="w-4 h-4" aria-hidden="true" />
+            {plan ? `See installments (${planText(plan).toLowerCase()})` : 'Convert to installments'}
+          </button>
+        )}
       </div>
     </Sheet>
   );
