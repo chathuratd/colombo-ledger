@@ -126,9 +126,9 @@ rest). Units and unit prices are kept with four decimals, as whole numbers in `b
 - **Average price:** everything paid for the units you still hold, divided by those units. Each purchase
   changes it, and selling doesn't.
 - **Gain:** what it's worth now, less the average cost of what you still hold.
-- **Total worth:** Reports adds your net balance and investments together at the end of each month. It uses the
-  latest price known by then: the ones you entered, and the ones you paid. Months before the first known
-  price use that one.
+- **Total worth:** Reports adds your net balance and investments together at the end of each month, and takes off
+  loans and later installments. It uses the latest price known by then: the ones you entered, and the ones you
+  paid. Months before the first known price use that one.
 
 ## Fixed deposits
 
@@ -156,8 +156,7 @@ over its limit, if you entered it.
 ## Cards and installments
 
 Cards are listed and counted apart from accounts, because they hold what you owe, not money you have. Behind
-the scenes a card is still an account, so entries can be made on it, and what you owe on it is taken off your
-net balance.
+the scenes a card is still an account, so entries can be made on it.
 
 A card can have a limit, the day its statement is made and the day it is due. All of it is optional.
 
@@ -166,7 +165,11 @@ A card can have a limit, the day its statement is made and the day it is due. Al
 - **Installments:** the purchase counts as spending in full on the day it was made. The plan only decides how
   much of it each statement asks for. All of it takes up the limit until it is paid. A fee, or interest above
   the price, is its own entry on the card.
-- **Safe to spend** takes off what is due now, and not newer purchases or later installments.
+- **Net balance** takes off what is owed on cards now. An installment is taken off once it is on a statement,
+  or once its day has come on a card without a statement day. The ones after that are shown apart, and total
+  worth takes them off with the loans.
+- **Safe to spend** takes off what is due now, and not newer purchases or later installments. A card without
+  its two days has no due date, so everything owed on it now counts, and its installments up to month's end.
 - Interest on an unpaid balance isn't worked out, because every bank does it differently. Enter it yourself.
 
 ## Loans and leases

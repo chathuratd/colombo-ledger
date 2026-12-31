@@ -5,6 +5,7 @@ import type {
   Category,
   CategoryKind,
   CurrencyCode,
+  InstallmentPlan,
   Investment,
   InvestmentValue,
   Transaction,
@@ -59,6 +60,7 @@ export function ReportsView({
   transactions,
   investments,
   investmentValues,
+  installmentPlans,
   currency,
   selectedMonth,
   onMonthChange,
@@ -70,6 +72,7 @@ export function ReportsView({
   investments: Investment[];
   /** Their prices and values over time. */
   investmentValues: InvestmentValue[];
+  installmentPlans: InstallmentPlan[];
   currency: CurrencyCode;
   selectedMonth: string;
   onMonthChange: (month: string) => void;
@@ -95,12 +98,13 @@ export function ReportsView({
         investments,
         values: investmentValues,
         transactions,
+        installmentPlans,
         currency,
         endMonthKey,
         monthCount: range,
         todayIso,
       }),
-    [accounts, investments, investmentValues, transactions, currency, endMonthKey, range, todayIso],
+    [accounts, investments, investmentValues, transactions, installmentPlans, currency, endMonthKey, range, todayIso],
   );
   const averages = computePeriodAverages(series);
   const breakdown = computeCategoryBreakdown(transactions, categories, selectedMonth, breakdownKind);

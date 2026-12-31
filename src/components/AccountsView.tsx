@@ -1,7 +1,7 @@
 import { Archive, ArchiveRestore, Pencil, Plus, Scale } from 'lucide-react';
 import type { Account, CurrencyCode, Institution, Transaction } from '../types';
 import { ACCOUNT_GROUP_LABELS, netBalanceParts, splitAccounts } from '../lib/accountGroups';
-import type { Credit } from '../lib/credit';
+import { laterInstallmentsMinor, type Credit } from '../lib/credit';
 import { computeNetWorth, countTransactionsForAccount } from '../lib/ledger';
 import { formatMinor } from '../lib/money';
 import { AccountRow } from './AccountRow';
@@ -43,7 +43,8 @@ export function AccountsView({
   onUnarchiveAccount: (account: Account) => void;
   onOpenAccount: (account: Account) => void;
 }) {
-  const netWorth = computeNetWorth(accounts, balances);
+  const netWorth = computeNetWorth(accounts, balances, laterInstallmentsMinor(credit));
+  const hasLater = netWorth.installmentsMinor < 0;
   const { accounts: active, cards, loans } = splitAccounts(accounts.filter((a) => !a.archived));
   const isEmpty = active.length + cards.length === 0;
   const archived = accounts.filter((a) => a.archived);
@@ -105,6 +106,15 @@ export function AccountsView({
                 </div>
               ))}
             </dl>
+            {hasLater && (
+              <p className="mt-3 text-[13px] text-ink-muted leading-snug">
+                Not taken off yet:{' '}
+                <span className="tabular-nums font-medium text-ink-secondary">
+                  {formatMinor(-netWorth.installmentsMinor, currency, { hideCurrency: true })}
+                </span>{' '}
+                in later installments.
+              </p>
+            )}
           </section>
 
           <section aria-labelledby="account-list-heading">
@@ -151,7 +161,8 @@ export function AccountsView({
                   {cards.map((account) => renderRow(account, accountActions(account)))}
                 </ul>
                 <p className="px-1 pt-2.5 text-[13px] text-ink-muted">
-                  What you owe on them is taken off your net balance.
+                  What you owe on them now is taken off your net balance.
+                  {hasLater && ' An installment is, once it’s on your statement.'}
                 </p>
               </>
             ) : (

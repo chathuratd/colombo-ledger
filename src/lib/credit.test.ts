@@ -12,6 +12,7 @@ import {
   firstPaymentDate,
   interestIdOf,
   lastOnDay,
+  laterInstallmentsMinor,
   loanDueBy,
   nextOnDay,
   payByDate,
@@ -19,6 +20,7 @@ import {
   planOfEntry,
   planTotal,
 } from './credit';
+import { computeAccountBalances, computeNetWorth } from './ledger';
 import { parseTransactionsCsv } from './portability';
 import { computeSafeToSpend } from './safeToSpend';
 
@@ -127,7 +129,8 @@ test('the bank’s own figure counts for its statement only', () => {
 test('paying a plan off early asks for the rest at once', () => {
   const ended = [plan({ transactionId: phone.id, endedOn: '2026-12-29' })];
   const before = cardOn('2026-12-30', undefined, ended);
-  assert.deepEqual([before.statement?.dueMinor, before.next?.soFarMinor, before.laterMinor], [3_500_000, 11_000_000, 11_000_000]);
+  // It goes on the next statement, like anything else bought now, so nothing is left for later.
+  assert.deepEqual([before.statement?.dueMinor, before.next?.soFarMinor, before.laterMinor], [3_500_000, 11_000_000, 0]);
   assert.equal(before.plans[0].nextDate, '2027-01-18');
   assert.equal(cardOn('2027-01-18', undefined, ended).statement?.dueMinor, 14_500_000);
 });
@@ -183,14 +186,20 @@ test('safe to spend takes off what is due, not everything that is owed', () => {
   const safe = (today: string, accounts = [bank, card()], extra: Parameters<typeof computeSafeToSpend>[1] = []) => {
     const plans = [plan({ transactionId: phone.id })];
     const credit = computeCredit(accounts, example, plans, today);
-    return computeSafeToSpend(35_500_000, extra, example, [], today, credit);
+    const net = computeNetWorth(accounts, computeAccountBalances(accounts, example, today), laterInstallmentsMinor(credit));
+    return computeSafeToSpend(net.totalMinor, extra, example, [], today, credit);
   };
   // Due on January 5, so December is untouched and January takes off 35,000.
   assert.equal(safe('2026-12-30').safeMinor, 46_500_000);
   assert.equal(safe('2027-01-02').safeMinor, 46_500_000);
   assert.equal(safe('2027-01-02').cardsDueMinor, 3_500_000);
-  // Without dates it stays careful, as before.
-  assert.equal(safe('2026-12-30', [bank, card({ statementDay: undefined, dueDay: undefined })]).safeMinor, 35_500_000);
+  // Without dates everything owed now is taken off, and the installments that come up this month.
+  const undated = [bank, card({ statementDay: undefined, dueDay: undefined })];
+  assert.equal(safe('2026-12-30', undated).safeMinor, 46_500_000);
+  assert.deepEqual([safe('2027-01-02', undated).installmentsMinor, safe('2027-01-02', undated).safeMinor], [1_000_000, 45_500_000]);
+  // With another card that has dates, the one without them comes to the same.
+  const mixed = safe('2027-01-02', [bank, undated[1], card({ id: 'other' })]);
+  assert.deepEqual([mixed.balanceMinor, mixed.cardsOwedMinor, mixed.installmentsMinor, mixed.safeMinor], [50_000_000, 4_500_000, 0, 45_500_000]);
   // Statement on the 5th, to be paid on the 25th: the one still to come counts as well.
   const early = computeCredit([card({ statementDay: 5, dueDay: 25 })], example, [plan({ transactionId: phone.id, firstDate: '2027-01-05' })], '2027-01-02').cards.card;
   assert.equal(early.statement?.dueMinor, 12_000_000 - 12_000_000);
@@ -215,6 +224,31 @@ test('a plan finds its entries, and starts on the first statement after the purc
   const plans = [plan({ transactionId: 'buy' })];
   assert.deepEqual(['buy', interestIdOf('p'), feeIdOf('p'), 'else'].map((id) => planOfEntry(plans, id)?.id), ['p', 'p', 'p', undefined]);
   assert.deepEqual([firstPaymentDate(card(), '2026-12-18'), firstPaymentDate(card(), '2026-12-19'), firstPaymentDate(card({ statementDay: undefined }), '2026-12-31')], ['2026-12-18', '2027-01-18', '2027-01-31']);
+});
+
+test('installments still to come stay out of the net balance', () => {
+  // 50,000 in the bank and a phone for 120,000, with the first 10,000 on the statement.
+  const accounts = [account('bank', 'bank', 5_000_000), card()];
+  const worth = (today: string, transactions = [phone], plans = [plan({ transactionId: phone.id })]) => {
+    const later = laterInstallmentsMinor(computeCredit(accounts, transactions, plans, today));
+    return computeNetWorth(accounts, computeAccountBalances(accounts, transactions, today), later);
+  };
+  const now = worth('2026-12-30');
+  assert.deepEqual([now.totalMinor, now.cardsMinor, now.installmentsMinor, now.allOwedMinor], [4_000_000, -1_000_000, -11_000_000, -7_000_000]);
+  assert.equal(now.assetsMinor + now.liabilitiesMinor, now.totalMinor);
+  // Bought but not on a statement yet, then paid, then the next statement.
+  assert.equal(worth('2026-12-10').totalMinor, 5_000_000);
+  const paid = [phone, pay(1_000_000, '2027-01-04')];
+  assert.deepEqual([worth('2027-01-05', paid).totalMinor, worth('2027-01-20', paid).totalMinor], [4_000_000, 3_000_000]);
+  // Dated later: not owed yet, so there is nothing to leave out either.
+  assert.deepEqual([worth('2026-12-04').totalMinor, worth('2026-12-04').installmentsMinor], [5_000_000, 0]);
+  // Paid off early: all of it is owed at once.
+  assert.equal(worth('2026-12-30', [phone], [plan({ transactionId: phone.id, endedOn: '2026-12-29' })]).totalMinor, -7_000_000);
+  // Without a plan nothing is left out.
+  assert.deepEqual([worth('2026-12-30', [phone], []).totalMinor, worth('2026-12-30', [phone], []).installmentsMinor], [-7_000_000, 0]);
+  // More was paid than is on the statement: never more left out than is owed.
+  const ahead = worth('2026-12-30', [phone, pay(11_500_000, '2026-12-28')]);
+  assert.deepEqual([ahead.totalMinor, ahead.installmentsMinor], [-6_500_000, -500_000]);
 });
 
 test('a CSV row without an account never lands on a loan', () => {

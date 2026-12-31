@@ -24,14 +24,21 @@ export interface MonthlySummary {
 }
 
 export interface NetWorthSummary {
-  /** Money less what is owed on cards. Loans are kept apart, because they are paid over years. */
+  /**
+   * Money less what is owed on cards now. Loans, and installments that aren't on a statement yet, are
+   * kept apart, because they are paid over months or years.
+   */
   totalMinor: number;
   assetsMinor: number;
   liabilitiesMinor: number;
-  /** The cards' part of the total: below zero by what is owed on them. */
+  /** The cards' part of the total: below zero by what is owed on them now. */
   cardsMinor: number;
   /** Below zero by what is still owed. */
   loansMinor: number;
+  /** Below zero by the installments still to come. */
+  installmentsMinor: number;
+  /** The total with loans and those installments taken off as well. */
+  allOwedMinor: number;
 }
 
 export interface LedgerDayGroup {
@@ -73,9 +80,11 @@ export function computeAccountBalances(
   return balances;
 }
 
+/** `laterMinor` is the part of what cards owe that is still to come, in installments. */
 export function computeNetWorth(
   accounts: Account[],
   balances: Record<string, number>,
+  laterMinor = 0,
 ): NetWorthSummary {
   let assetsMinor = 0;
   let liabilitiesMinor = 0;
@@ -94,12 +103,15 @@ export function computeNetWorth(
     }
   }
 
+  const totalMinor = assetsMinor + liabilitiesMinor + laterMinor;
   return {
-    totalMinor: assetsMinor + liabilitiesMinor,
+    totalMinor,
     assetsMinor,
-    liabilitiesMinor,
-    cardsMinor,
+    liabilitiesMinor: liabilitiesMinor + laterMinor,
+    cardsMinor: cardsMinor + laterMinor,
     loansMinor,
+    installmentsMinor: -laterMinor || 0,
+    allOwedMinor: totalMinor - laterMinor + loansMinor,
   };
 }
 

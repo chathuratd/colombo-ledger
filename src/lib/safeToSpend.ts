@@ -1,5 +1,13 @@
 import type { RecurringRule, SavingsGoal, Transaction } from '../types';
-import { cardDueBy, hasStatement, loanDueBy, NO_CREDIT, payByDate, type Credit } from './credit';
+import {
+  cardDueBy,
+  hasStatement,
+  loanDueBy,
+  NO_CREDIT,
+  otherOwedMinor,
+  payByDate,
+  type Credit,
+} from './credit';
 import { monthEndIso } from './dates';
 import { accountDirection } from './ledger';
 import { advanceDueDate } from './planning';
@@ -10,9 +18,11 @@ export interface SafeToSpend {
   /** Today's balance. Once a card has due dates, what is owed on cards is counted separately. */
   balanceMinor: number;
   hasCardDates: boolean;
-  /** To be paid by then on cards with due dates, and everything owed on the others. */
+  /** To be paid by then on cards with due dates, and what is owed on the others. */
   cardsDueMinor: number;
   cardsOwedMinor: number;
+  /** Without any due dates: installments that come up by then, on top of what the balance took off. */
+  installmentsMinor: number;
   loansMinor: number;
   /** Bills due by then that take money out, counted once for every time they come round. */
   billsMinor: number;
@@ -27,8 +37,8 @@ export interface SafeToSpend {
 
 /**
  * What is left of today's balance after everything already spoken for this month. Money still to
- * come in is left out on purpose, because it may be late. `balanceMinor` includes what is owed on
- * cards, but not loans.
+ * come in is left out on purpose, because it may be late. `balanceMinor` is the net balance: what is
+ * owed on cards now is already off it, but loans and later installments aren't.
  */
 export function computeSafeToSpend(
   balanceMinor: number,
@@ -44,12 +54,16 @@ export function computeSafeToSpend(
 
   let cardsDueMinor = 0;
   let cardsOwedMinor = 0;
-  if (hasCardDates) {
-    for (const card of cards) {
-      if (card.statement) cardsDueMinor += cardDueBy(card, untilIso);
-      else cardsOwedMinor += card.owedMinor;
-      balanceMinor += card.owedMinor;
+  let installmentsMinor = 0;
+  for (const card of cards) {
+    const dueMinor = cardDueBy(card, untilIso);
+    if (!hasCardDates) {
+      installmentsMinor += dueMinor - otherOwedMinor(card);
+      continue;
     }
+    if (card.statement) cardsDueMinor += dueMinor;
+    else cardsOwedMinor += dueMinor;
+    balanceMinor += otherOwedMinor(card);
   }
   const loansMinor = Object.values(credit.loans).reduce((sum, l) => sum + loanDueBy(l, untilIso), 0);
 
@@ -86,12 +100,20 @@ export function computeSafeToSpend(
     hasCardDates,
     cardsDueMinor,
     cardsOwedMinor,
+    installmentsMinor,
     loansMinor,
     billsMinor,
     billCount,
     upcomingMinor,
     goalsMinor,
     safeMinor:
-      balanceMinor - cardsDueMinor - cardsOwedMinor - loansMinor - billsMinor - upcomingMinor - goalsMinor,
+      balanceMinor -
+      cardsDueMinor -
+      cardsOwedMinor -
+      installmentsMinor -
+      loansMinor -
+      billsMinor -
+      upcomingMinor -
+      goalsMinor,
   };
 }

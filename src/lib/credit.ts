@@ -102,11 +102,11 @@ export interface CardInfo {
   /** The statement after it. What is left of installments even then is `laterMinor`. */
   next?: { date: string; dueDate: string; soFarMinor: number; laterMinor: number };
   plans: PlanInfo[];
-  /** Owed, but not on a statement yet because it is paid month by month. */
+  /** Owed, but not asked for yet because it is paid month by month. Not in the net balance. */
   laterMinor: number;
 }
 
-/** What a card owes besides installments that are still to come. */
+/** What a card owes now, besides installments that are still to come. */
 export const otherOwedMinor = (card: CardInfo | undefined): number =>
   card ? Math.max(0, card.owedMinor - card.laterMinor) : 0;
 
@@ -159,6 +159,12 @@ function cardInfo(
   }
 
   const billedBy = statement?.date ?? todayIso;
+  // Something bought since the last statement is owed already, with all of its installments to come.
+  // A plan that was paid off early has none left, also before the statement that asks for the rest.
+  const laterMinor = plans
+    .filter((p) => (dateOf.get(p.transactionId ?? '') ?? '') <= todayIso)
+    .filter((p) => !p.endedOn || p.endedOn > todayIso)
+    .reduce((sum, p) => sum + unbilledMinor(p, billedBy, undefined), 0);
   // A payment is made once its statement is. While that is still open, the last one isn't.
   const paidBy =
     statement && statement.dueMinor > 0 && hasStatement(account)
@@ -190,13 +196,23 @@ function cardInfo(
         (a, b) =>
           Number(a.finished) - Number(b.finished) || b.plan.firstDate.localeCompare(a.plan.firstDate),
       ),
-    laterMinor: Math.min(owedMinor, unbilledOn(billedBy)),
+    laterMinor: Math.min(owedMinor, laterMinor),
   };
 }
 
-/** What has to be paid on a card up to and including a date. */
+/**
+ * What has to be paid on a card up to and including a date. Without due dates that is all it owes now,
+ * and the installments that come up until then.
+ */
 export function cardDueBy(card: CardInfo, untilIso: string): number {
-  if (!card.statement || !card.next) return card.owedMinor;
+  if (!card.statement || !card.next) {
+    const comingMinor = card.plans.reduce(
+      (sum, { plan, laterMinor }) =>
+        sum + laterMinor - (plan.totalMinor - amountOf(plan, billedCount(plan, untilIso))),
+      0,
+    );
+    return otherOwedMinor(card) + Math.min(card.laterMinor, comingMinor);
+  }
   const now = card.statement.dueMinor;
   return card.next.dueDate <= untilIso ? now + card.next.soFarMinor : now;
 }
@@ -305,6 +321,10 @@ export function computeCredit(
   }
   return credit;
 }
+
+/** The installments still to come on every card. */
+export const laterInstallmentsMinor = (credit: Credit): number =>
+  Object.values(credit.cards).reduce((sum, card) => sum + card.laterMinor, 0);
 
 export interface CreditDue {
   account: Account;
