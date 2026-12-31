@@ -1,5 +1,5 @@
 import { Plus, Search, SlidersHorizontal, X } from 'lucide-react';
-import { useState, type RefObject } from 'react';
+import { memo, useCallback, useDeferredValue, useMemo, useState, type RefObject } from 'react';
 import type {
   Account,
   BillType,
@@ -14,6 +14,7 @@ import type {
 } from '../types';
 import { accountFieldLabel } from '../lib/accountGroups';
 import { formatMonthLabel } from '../lib/dates';
+import { SORT_LABELS } from '../lib/filters';
 import { filterAndSortTransactions, groupTransactionsByDay } from '../lib/ledger';
 import { formatMinor } from '../lib/money';
 import type { Holding } from '../lib/investments';
@@ -35,12 +36,8 @@ const TYPE_TABS: Array<{ value: 'all' | BillType; label: string }> = [
   { value: 'transfer', label: 'Transfer' },
 ];
 
-const SORT_LABELS: Record<SortOption, string> = {
-  'date-desc': 'Newest first',
-  'date-asc': 'Oldest first',
-  'amount-desc': 'Highest amount',
-  'amount-asc': 'Lowest amount',
-};
+const byId = <T extends { id: string }>(items: T[]): Record<string, T> =>
+  Object.fromEntries(items.map((item) => [item.id, item]));
 
 export function TransactionsView({
   accounts,
@@ -70,7 +67,7 @@ export function TransactionsView({
   holdings: Record<string, Holding>;
   currency: CurrencyCode;
   filters: TransactionFilters;
-  onFiltersChange: (next: TransactionFilters) => void;
+  onFiltersChange: (change: (previous: TransactionFilters) => TransactionFilters) => void;
   onClearFilters: () => void;
   onOpenNewTransaction: () => void;
   onEditTransaction: (tx: Transaction) => void;
@@ -81,54 +78,36 @@ export function TransactionsView({
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
-  const accountMap = Object.fromEntries(accounts.map((a) => [a.id, a]));
-  const categoryMap = Object.fromEntries(categories.map((c) => [c.id, c]));
-  const personMap = Object.fromEntries(people.map((p) => [p.id, p]));
-  const investmentMap = Object.fromEntries(investments.map((i) => [i.id, i]));
+  const accountMap = useMemo(() => byId(accounts), [accounts]);
+  const categoryMap = useMemo(() => byId(categories), [categories]);
+  const personMap = useMemo(() => byId(people), [people]);
+  const investmentMap = useMemo(() => byId(investments), [investments]);
 
-  const availableMonths = Array.from(new Set(transactions.map((t) => t.date.slice(0, 7)))).sort(
-    (a, b) => b.localeCompare(a),
+  const availableMonths = useMemo(
+    () => [...new Set(transactions.map((t) => t.date.slice(0, 7)))].sort().reverse(),
+    [transactions],
   );
 
-  const filtered = filterAndSortTransactions(
-    transactions,
-    filters,
-    accountMap,
-    categoryMap,
-    personMap,
-    currency,
-    investmentMap,
+  // The list may lag a moment behind, so typing in the search never waits for it.
+  const listFilters = useDeferredValue(filters);
+  const filtered = useMemo(
+    () =>
+      filterAndSortTransactions(
+        transactions,
+        listFilters,
+        accountMap,
+        categoryMap,
+        personMap,
+        currency,
+        investmentMap,
+      ),
+    [transactions, listFilters, accountMap, categoryMap, personMap, currency, investmentMap],
   );
-  const visible = filtered.slice(0, visibleCount);
-  const remaining = filtered.length - visible.length;
-  const groupedByDate = filters.sort === 'date-desc' || filters.sort === 'date-asc';
 
-  const isOwedOnly = filters.personId !== 'all';
-  const shownPerson: Person | undefined = personMap[filters.personId];
-  const isInvestedOnly = filters.investmentId !== 'all';
-  const shownHolding: Holding | undefined = holdings[filters.investmentId];
-
-  const sumOf = (type: TransactionType) =>
-    filtered.reduce((sum, t) => (t.type === type ? sum + t.amountMinor : sum), 0);
-  const sums: Array<{ label: string; type: TransactionType; tone: string }> = isOwedOnly
-    ? [
-        { label: 'You got', type: 'got', tone: 'text-transfer' },
-        { label: 'You gave', type: 'gave', tone: 'text-transfer' },
-      ]
-    : isInvestedOnly
-      ? [
-          { label: 'Put in', type: 'buy', tone: 'text-transfer' },
-          { label: 'Taken out', type: 'sell', tone: 'text-transfer' },
-          { label: 'Income', type: 'income', tone: 'text-income' },
-        ]
-      : [
-          { label: 'Income', type: 'income', tone: 'text-income' },
-          { label: 'Spent', type: 'expense', tone: 'text-ink' },
-        ];
-
+  const showMore = useCallback(() => setVisibleCount((count) => count + PAGE_SIZE), []);
   const applyFilters = (patch: Partial<TransactionFilters>) => {
     setVisibleCount(PAGE_SIZE);
-    onFiltersChange({ ...filters, ...patch });
+    onFiltersChange((previous) => ({ ...previous, ...patch }));
   };
   const clearFilters = () => {
     setVisibleCount(PAGE_SIZE);
@@ -407,80 +386,22 @@ export function TransactionsView({
           }
         />
       ) : (
-        <>
-          <p role="status" className="px-1 text-[13px] text-ink-muted flex flex-wrap gap-x-4 gap-y-0.5 !mb-1">
-            <span>
-              {filtered.length} {filtered.length === 1 ? 'entry' : 'entries'}
-            </span>
-            {sums.map(({ label, type, tone }) => (
-              <span key={type}>
-                {label}{' '}
-                <span className={`tabular-nums font-semibold ${tone}`}>
-                  {formatMinor(sumOf(type), currency, { hideCurrency: true })}
-                </span>
-              </span>
-            ))}
-            {shownPerson && (
-              <span className="font-semibold text-ink">
-                {describeOwedBalance(shownPerson.name, personBalances[shownPerson.id] ?? 0, currency)}
-              </span>
-            )}
-            {shownHolding?.held && (
-              <span className="font-semibold text-ink">
-                You hold {shownHolding.unitsE4 > 0 && `${formatUnits(shownHolding.unitsE4)} worth `}
-                {formatMinor(shownHolding.valueMinor, currency)}
-              </span>
-            )}
-          </p>
-
-          {groupedByDate ? (
-            <DayGroupList
-              groups={groupTransactionsByDay(visible)}
-              currency={currency}
-              accountMap={accountMap}
-              categoryMap={categoryMap}
-              personMap={personMap}
-              investmentMap={investmentMap}
-              headingLevel="h2"
-              stickyHeadings
-              onEdit={onEditTransaction}
-              onRepeat={onRepeatTransaction}
-              onDelete={onDeleteTransaction}
-            />
-          ) : (
-            <div className={`${card} overflow-hidden divide-y divide-rule`}>
-              {visible.map((tx) => (
-                <TransactionRow
-                  key={tx.id}
-                  transaction={tx}
-                  currency={currency}
-                  accountMap={accountMap}
-                  categoryMap={categoryMap}
-                  personMap={personMap}
-                  investmentMap={investmentMap}
-                  showDate
-                  onEdit={onEditTransaction}
-                  onRepeat={onRepeatTransaction}
-                  onDelete={onDeleteTransaction}
-                />
-              ))}
-            </div>
-          )}
-
-          {remaining > 0 ? (
-            <button
-              type="button"
-              onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}
-              className={`${btnSecondary} w-full`}
-            >
-              Show {Math.min(PAGE_SIZE, remaining)} more of {remaining}
-            </button>
-          ) : (
-            <p className="hidden pointer-coarse:block text-center text-[13px] text-ink-muted">
-              Tap an entry to edit it, or swipe left to delete.
-            </p>
-          )}
-        </>
+        <EntryList
+          entries={filtered}
+          filters={listFilters}
+          visibleCount={visibleCount}
+          onShowMore={showMore}
+          accountMap={accountMap}
+          categoryMap={categoryMap}
+          personMap={personMap}
+          personBalances={personBalances}
+          investmentMap={investmentMap}
+          holdings={holdings}
+          currency={currency}
+          onEdit={onEditTransaction}
+          onRepeat={onRepeatTransaction}
+          onDelete={onDeleteTransaction}
+        />
       )}
 
       <Sheet
@@ -504,3 +425,137 @@ export function TransactionsView({
     </div>
   );
 }
+
+/** The totals and the entries. Apart from the search box, so a letter typed there doesn't draw it again. */
+const EntryList = memo(function EntryList({
+  entries,
+  filters,
+  visibleCount,
+  onShowMore,
+  accountMap,
+  categoryMap,
+  personMap,
+  personBalances,
+  investmentMap,
+  holdings,
+  currency,
+  onEdit,
+  onRepeat,
+  onDelete,
+}: {
+  entries: Transaction[];
+  /** The ones these entries were found with. */
+  filters: TransactionFilters;
+  visibleCount: number;
+  onShowMore: () => void;
+  accountMap: Record<string, Account>;
+  categoryMap: Record<string, Category>;
+  personMap: Record<string, Person>;
+  personBalances: Record<string, number>;
+  investmentMap: Record<string, Investment>;
+  holdings: Record<string, Holding>;
+  currency: CurrencyCode;
+  onEdit: (tx: Transaction) => void;
+  onRepeat: (tx: Transaction) => void;
+  onDelete: (tx: Transaction) => void;
+}) {
+  const visible = entries.slice(0, visibleCount);
+  const remaining = entries.length - visible.length;
+  const groupedByDate = filters.sort === 'date-desc' || filters.sort === 'date-asc';
+
+  const isOwedOnly = filters.personId !== 'all';
+  const shownPerson: Person | undefined = personMap[filters.personId];
+  const isInvestedOnly = filters.investmentId !== 'all';
+  const shownHolding: Holding | undefined = holdings[filters.investmentId];
+
+  const sumOf = (type: TransactionType) =>
+    entries.reduce((sum, t) => (t.type === type ? sum + t.amountMinor : sum), 0);
+  const sums: Array<{ label: string; type: TransactionType; tone: string }> = isOwedOnly
+    ? [
+        { label: 'You got', type: 'got', tone: 'text-transfer' },
+        { label: 'You gave', type: 'gave', tone: 'text-transfer' },
+      ]
+    : isInvestedOnly
+      ? [
+          { label: 'Put in', type: 'buy', tone: 'text-transfer' },
+          { label: 'Taken out', type: 'sell', tone: 'text-transfer' },
+          { label: 'Income', type: 'income', tone: 'text-income' },
+        ]
+      : [
+          { label: 'Income', type: 'income', tone: 'text-income' },
+          { label: 'Spent', type: 'expense', tone: 'text-ink' },
+        ];
+
+  return (
+    <>
+      <p role="status" className="px-1 text-[13px] text-ink-muted flex flex-wrap gap-x-4 gap-y-0.5 !mb-1">
+        <span>
+          {entries.length} {entries.length === 1 ? 'entry' : 'entries'}
+        </span>
+        {sums.map(({ label, type, tone }) => (
+          <span key={type}>
+            {label}{' '}
+            <span className={`tabular-nums font-semibold ${tone}`}>
+              {formatMinor(sumOf(type), currency, { hideCurrency: true })}
+            </span>
+          </span>
+        ))}
+        {shownPerson && (
+          <span className="font-semibold text-ink">
+            {describeOwedBalance(shownPerson.name, personBalances[shownPerson.id] ?? 0, currency)}
+          </span>
+        )}
+        {shownHolding?.held && (
+          <span className="font-semibold text-ink">
+            You hold {shownHolding.unitsE4 > 0 && `${formatUnits(shownHolding.unitsE4)} worth `}
+            {formatMinor(shownHolding.valueMinor, currency)}
+          </span>
+        )}
+      </p>
+
+      {groupedByDate ? (
+        <DayGroupList
+          groups={groupTransactionsByDay(visible)}
+          currency={currency}
+          accountMap={accountMap}
+          categoryMap={categoryMap}
+          personMap={personMap}
+          investmentMap={investmentMap}
+          headingLevel="h2"
+          stickyHeadings
+          onEdit={onEdit}
+          onRepeat={onRepeat}
+          onDelete={onDelete}
+        />
+      ) : (
+        <div className={`${card} overflow-hidden divide-y divide-rule`}>
+          {visible.map((tx) => (
+            <TransactionRow
+              key={tx.id}
+              transaction={tx}
+              currency={currency}
+              accountMap={accountMap}
+              categoryMap={categoryMap}
+              personMap={personMap}
+              investmentMap={investmentMap}
+              showDate
+              onEdit={onEdit}
+              onRepeat={onRepeat}
+              onDelete={onDelete}
+            />
+          ))}
+        </div>
+      )}
+
+      {remaining > 0 ? (
+        <button type="button" onClick={onShowMore} className={`${btnSecondary} w-full`}>
+          Show {Math.min(PAGE_SIZE, remaining)} more of {remaining}
+        </button>
+      ) : (
+        <p className="hidden pointer-coarse:block text-center text-[13px] text-ink-muted">
+          Tap an entry to edit it, or swipe left to delete.
+        </p>
+      )}
+    </>
+  );
+});

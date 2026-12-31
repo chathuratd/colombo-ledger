@@ -7,6 +7,7 @@ import { minorToInputString, parseMoneyToMinor } from './money.ts';
  */
 const SCALE = 10_000;
 const DECIMALS = 4;
+const WHOLE_NUMBER = new Intl.NumberFormat('en-US');
 
 export type ParseScaledResult = { ok: true; scaled: number } | { ok: false; error: string };
 
@@ -46,7 +47,7 @@ export function scaledToInputString(scaled: number): string {
 }
 
 function formatScaled(scaled: number, minDigits: number): string {
-  const whole = new Intl.NumberFormat('en-US').format(Math.floor(scaled / SCALE));
+  const whole = WHOLE_NUMBER.format(Math.floor(scaled / SCALE));
   const fraction = fractionOf(scaled, minDigits);
   return fraction ? `${whole}.${fraction}` : whole;
 }

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#f7f8f7" />
+    <title>Offline · Colombo Ledger</title>
+    <!-- Shown by sw.js when the app is opened without a connection, so everything it needs is in this file. -->
+    <style>
+      :root {
+        color-scheme: light;
+        --canvas: #f7f8f7;
+        --sheet: #ffffff;
+        --rule: #dce1de;
+        --ink: #111815;
+        --muted: #4e5b55;
+        --accent: #0f5c4a;
+        --accent-soft: #e6f2ee;
+        --accent-ink: #ffffff;
+      }
+      .dark {
+        color-scheme: dark;
+        --canvas: #0e1210;
+        --sheet: #161c19;
+        --rule: #28322d;
+        --ink: #edf2ef;
+        --muted: #a2b0a9;
+        --accent: #4ec6a5;
+        --accent-soft: #132e26;
+        --accent-ink: #0b120f;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+      }
+      body {
+        min-height: 100dvh;
+        padding: max(1.5rem, env(safe-area-inset-top)) 1rem max(1.5rem, env(safe-area-inset-bottom));
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 1.5rem;
+        background: var(--canvas);
+        color: var(--ink);
+        font: 1rem/1.5 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      }
+      .name {
+        font: 500 1.5rem/1.2 Fraunces, Georgia, serif;
+      }
+      main {
+        width: 100%;
+        max-width: 420px;
+        padding: 2rem 1.5rem;
+        border: 1px solid var(--rule);
+        border-radius: 1rem;
+        background: var(--sheet);
+        text-align: center;
+      }
+      .mark {
+        width: 2.75rem;
+        height: 2.75rem;
+        margin: 0 auto 1rem;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      h1 {
+        font-size: 1.125rem;
+        font-weight: 600;
+      }
+      p {
+        margin-top: 0.375rem;
+        color: var(--muted);
+        font-size: 0.875rem;
+        line-height: 1.625;
+      }
+      button {
+        min-height: 3rem;
+        margin-top: 1.25rem;
+        padding: 0 1.25rem;
+        border: 0;
+        border-radius: 1rem;
+        background: var(--accent);
+        color: var(--accent-ink);
+        font: inherit;
+        font-size: 0.9375rem;
+        font-weight: 600;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+    </style>
+    <script>
+      try {
+        var saved = localStorage.getItem('colombo-ledger-theme');
+        var dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+        if (dark) {
+          document.documentElement.className = 'dark';
+          document.querySelector('meta[name="theme-color"]').content = '#0e1210';
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div class="name" translate="no">Colombo Ledger</div>
+    <main>
+      <div class="mark">
+        <svg
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12 20h.01" />
+          <path d="M8.5 16.429a5 5 0 0 1 7 0" />
+          <path d="M5 12.859a10 10 0 0 1 5.17-2.69" />
+          <path d="M19 12.859a10 10 0 0 0-2.007-1.523" />
+          <path d="M2 8.82a15 15 0 0 1 4.177-2.643" />
+          <path d="M22 8.82a15 15 0 0 0-11.288-3.764" />
+          <path d="m2 2 20 20" />
+        </svg>
+      </div>
+      <h1>You’re offline</h1>
+      <p>Your saved entries are safe. They’ll be here as soon as you’re connected again.</p>
+      <button type="button">Try again</button>
+    </main>
+    <script>
+      function retry() {
+        location.reload();
+      }
+      document.querySelector('button').addEventListener('click', retry);
+      addEventListener('online', retry);
+    </script>
+  </body>
+</html>

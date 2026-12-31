@@ -42,7 +42,8 @@ export type InvestmentKind = 'unit_trust' | 'stock' | 'fixed_deposit' | 'other';
 
 export type CategoryKind = 'expense' | 'income';
 
-export type ThemeMode = 'light' | 'dark';
+/** Automatic follows the device. */
+export type ThemeMode = 'auto' | 'light' | 'dark';
 
 export type AppRoute =
   | 'overview'

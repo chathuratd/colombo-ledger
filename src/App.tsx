@@ -1,9 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentType,
+} from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import type {
   Account,
   AccountDraft,
   AccountType,
+  AppRoute,
   AppSettings,
   BillType,
   Budget,
@@ -22,7 +34,6 @@ import type {
   ThemeMode,
   Transaction,
   TransactionDraft,
-  TransactionFilters,
   TransactionType,
   UndoEntry,
 } from './types';
@@ -108,24 +119,28 @@ import {
 import { computeAccountBalances, countTransactionsForAccount } from './lib/ledger';
 import { hasOwnMoney, type BalanceFor } from './lib/lowBalance';
 import { formatMinor, minorToInputString } from './lib/money';
-import { parseHash } from './lib/navigation';
-import { computeOwedSummary } from './lib/owed';
+import { DEFAULT_FILTERS } from './lib/filters';
+import { parseHash, toHash, type PlanTab } from './lib/navigation';
+import { computeOwedSummary, findPersonByName } from './lib/owed';
 import {
   nextDueDateAfter,
   planBudgetChange,
   withFollowedAmounts,
   type BudgetChange,
 } from './lib/planning';
+import { describeProblem } from './lib/problems';
 import { onReminderTap } from './lib/reminderDevice';
+import { deviceIsDark, onDeviceThemeChange, readTheme, saveTheme } from './lib/theme';
 import { fillTrade, scaledToInputString } from './lib/units';
 import { useAppLocation } from './lib/useAppLocation';
+import { useStableHandlers } from './lib/useStableHandlers';
 import {
+  CREATE_CATEGORY,
   csvCategoryKey,
   listUnknownCategories,
   type CsvImportPreview,
   type FullLedgerBackup,
 } from './lib/portability';
-import { findPersonByName, isInvestmentUpdate } from './lib/voice';
 import { withLatestValues } from './lib/worth';
 import { AccountDrawer, type AccountPayload } from './components/AccountDrawer';
 import { AccountsView } from './components/AccountsView';
@@ -142,6 +157,7 @@ import {
 } from './components/CreditSheets';
 import { DepositSheet, EndDepositSheet, RecordInterestSheet } from './components/DepositSheets';
 import { BalanceSheet } from './components/BalanceSheet';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ErrorState, LoadingLedgerSkeleton } from './components/FeedbackStates';
 import {
   InvestmentSheet,
@@ -161,17 +177,44 @@ import {
   type PersonPayload,
 } from './components/PlanSheets';
 import { PlanView } from './components/PlanView';
-import { ReportsView } from './components/ReportsView';
-import { CREATE_CATEGORY, SettingsView } from './components/SettingsView';
 import { TransactionDrawer } from './components/TransactionDrawer';
 import { TransactionsView } from './components/TransactionsView';
 import { UndoToast } from './components/UndoToast';
-import { WelcomeView } from './components/WelcomeView';
 import { iconBtn } from './components/ui';
-import {
-  VoiceEntrySheet,
-  type ApprovedVoiceItem,
-} from './components/VoiceEntrySheet';
+import type { ApprovedVoiceItem, VoiceEntrySheet as VoiceEntrySheetType } from './components/VoiceEntrySheet';
+
+// These are fetched on their own, so the app opens sooner. See loadOtherParts.
+const loadReports = () => import('./components/ReportsView');
+const loadSettings = () => import('./components/SettingsView');
+const loadVoice = () => import('./components/VoiceEntrySheet');
+
+// A page is drawn again only when what it shows has changed, not when a form opens on top of it.
+const HomePage = memo(OverviewView);
+const HistoryPage = memo(TransactionsView);
+const AccountsPage = memo(AccountsView);
+const InvestmentsPage = memo(InvestmentsView);
+const BanksPage = memo(InstitutionsView);
+const PlanPage = memo(PlanView);
+const ReportsPage = lazy(async () => ({ default: memo((await loadReports()).ReportsView) }));
+const SettingsPage = lazy(async () => ({ default: memo((await loadSettings()).SettingsView) }));
+const WelcomePage = lazy(async () => ({
+  default: (await import('./components/WelcomeView')).WelcomeView,
+}));
+
+/**
+ * Fetches the rest while nothing else is going on. Opening it later then needs no waiting and no
+ * connection, and still works after a new version has replaced these files.
+ */
+function loadOtherParts(): () => void {
+  const load = () => void Promise.allSettled([loadVoice(), loadReports(), loadSettings()]);
+  // Not in every Safari.
+  if (typeof window.requestIdleCallback !== 'function') {
+    const timer = window.setTimeout(load, 1000);
+    return () => window.clearTimeout(timer);
+  }
+  const id = window.requestIdleCallback(load, { timeout: 3000 });
+  return () => window.cancelIdleCallback(id);
+}
 
 function createId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -183,28 +226,15 @@ function createId(prefix: string): string {
 const nameOf = (items: Array<{ id: string; name: string }>, id: string | undefined) =>
   items.find((item) => item.id === id)?.name;
 
-const DEFAULT_FILTERS: TransactionFilters = {
-  query: '',
-  type: 'all',
-  accountId: 'all',
-  categoryId: 'all',
-  personId: 'all',
-  investmentId: 'all',
-  month: 'all',
-  sort: 'date-desc',
-};
-
 const DEFAULT_SETTINGS: AppSettings = {
   id: 'app',
   currency: DEFAULT_CURRENCY,
-  // index.html applies the saved theme before first paint; start from the same value.
-  theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
+  // index.html applies this before first paint; start from the same value.
+  theme: readTheme(),
   seeded: true,
 };
 
 const LAST_ACCOUNT_STORAGE_KEY = 'colombo-ledger-last-account';
-/** Also read by the inline script in index.html. */
-const THEME_STORAGE_KEY = 'colombo-ledger-theme';
 
 function readLastAccountId(): string {
   try {
@@ -251,7 +281,8 @@ export default function App({
   const [installmentPlans, setInstallmentPlans] = useState<InstallmentPlan[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
-  const { location, navigate, goBack } = useAppLocation();
+  const { location, navigate, goBack, filters, setFilters, startAction, clearStartAction } =
+    useAppLocation();
   const { route, planTab } = location;
   useEffect(
     () =>
@@ -262,7 +293,6 @@ export default function App({
     [navigate],
   );
   const [selectedMonth, setSelectedMonth] = useState<string>(() => toMonthKey());
-  const [filters, setFilters] = useState<TransactionFilters>(DEFAULT_FILTERS);
 
   const [txDrawerOpen, setTxDrawerOpen] = useState(false);
   const [txDrawerMode, setTxDrawerMode] = useState<'create' | 'edit'>('create');
@@ -293,6 +323,20 @@ export default function App({
   });
 
   const [voiceOpen, setVoiceOpen] = useState(false);
+  // Stays once it has been opened, because it keeps drafts that aren't approved yet.
+  const [VoiceSheet, setVoiceSheet] = useState<ComponentType<
+    Parameters<typeof VoiceEntrySheetType>[0]
+  > | null>(null);
+  const openVoice = useCallback(async () => {
+    try {
+      const { VoiceEntrySheet } = await loadVoice();
+      setVoiceSheet(() => VoiceEntrySheet);
+      setVoiceOpen(true);
+    } catch (error) {
+      const { title, message } = describeProblem(error, navigator.onLine);
+      setActionError(`${title}. ${message}`);
+    }
+  }, []);
 
   // Stays mounted while it animates out; a new id resets the form on each open.
   const [moneySheet, setMoneySheet] = useState<{
@@ -369,6 +413,10 @@ export default function App({
   }, [loadData]);
 
   useEffect(() => {
+    if (status === 'ready') return loadOtherParts();
+  }, [status]);
+
+  useEffect(() => {
     if (status !== 'ready') return;
     const onVisible = async () => {
       if (document.visibilityState !== 'visible') return;
@@ -392,19 +440,18 @@ export default function App({
     setInvestmentValues((prev) => withLatestValues(prev, investments));
   }, [investments]);
 
-  // Keep <html class="dark"> in sync with settings.theme.
+  const deviceDark = useSyncExternalStore(onDeviceThemeChange, deviceIsDark);
+  const isDark = settings.theme === 'auto' ? deviceDark : settings.theme === 'dark';
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', settings.theme === 'dark');
+    document.documentElement.classList.toggle('dark', isDark);
     // Colour the phone's status bar to match the app bar.
     const appBarColor = getComputedStyle(document.documentElement).getPropertyValue('--bg-sheet').trim();
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', appBarColor);
-    if (status !== 'ready') return;
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, settings.theme);
-    } catch {
-      // Ignore storage errors in private browsing.
-    }
-  }, [settings.theme, status]);
+  }, [isDark]);
+  const changeTheme = useCallback((theme: ThemeMode) => {
+    saveTheme(theme);
+    setSettings((prev) => ({ ...prev, theme }));
+  }, []);
 
   const showUndo = useCallback((entry: UndoEntry) => {
     if (undoTimerRef.current !== null) {
@@ -1508,7 +1555,7 @@ export default function App({
         const planned: Array<{ purchase: Transaction; months: number }> = [];
         for (const { type, personName, investmentName = '', unitsE4, priceE4, ...item } of items) {
           if (type === 'account') continue;
-          if (isInvestmentUpdate(type)) {
+          if (type === 'opening' || type === 'price') {
             updates.push({
               type,
               investmentName,
@@ -2428,7 +2475,7 @@ export default function App({
       setActionError('');
       try {
         applySnapshot(await restoreFullBackup(backup.data));
-        setSettings((prev) => ({ ...prev, theme: backup.data.settings.theme }));
+        changeTheme(backup.data.settings.theme);
         setFilters(DEFAULT_FILTERS);
         setSelectedMonth(toMonthKey());
         dismissUndo();
@@ -2438,7 +2485,7 @@ export default function App({
         return false;
       }
     },
-    [applySnapshot, dismissUndo],
+    [applySnapshot, changeTheme, dismissUndo],
   );
 
   const handleResetSampleData = useCallback(async (): Promise<boolean> => {
@@ -2499,7 +2546,7 @@ export default function App({
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
         if (e.key === 'v') {
           e.preventDefault();
-          setVoiceOpen(true);
+          void openVoice();
         } else if (e.key === 'n') {
           e.preventDefault();
           openNewTransaction('expense');
@@ -2515,7 +2562,15 @@ export default function App({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [status, undoEntry, handleUndo, openNewTransaction, navigate]);
+  }, [status, undoEntry, handleUndo, openNewTransaction, openVoice, navigate]);
+
+  // Held down, the app's icon offers these two.
+  useEffect(() => {
+    if (status !== 'ready' || !startAction) return;
+    clearStartAction();
+    if (startAction === 'add') openNewTransaction('expense');
+    else void openVoice();
+  }, [status, startAction, clearStartAction, openNewTransaction, openVoice]);
 
   const editingAccountLinkedCount = accountInitialDraft.id
     ? countTransactionsForAccount(transactions, accountInitialDraft.id)
@@ -2524,7 +2579,7 @@ export default function App({
   const canTrade = spendingAccounts.length > 0;
   const openInstitution =
     route === 'institutions' && institutions.find((i) => i.id === location.institutionId);
-  const creditHandlers: CreditHandlers = {
+  const creditHandlers = useStableHandlers<CreditHandlers>({
     onPay: (account) => {
       const card = credit.cards[account.id];
       const loan = credit.loans[account.id];
@@ -2537,7 +2592,7 @@ export default function App({
       const info = credit.cards[plan.accountId]?.plans.find((p) => p.plan.id === plan.id);
       if (info) openMoneySheet({ kind: 'plan', info });
     },
-  };
+  });
   /** Cards and loans have more to say than their entries. */
   const openAccount = (account: Account) =>
     account.type === 'card' || account.type === 'loan'
@@ -2550,13 +2605,13 @@ export default function App({
   const confirmDepositInterest = (holding: Holding) =>
     openMoneySheet({ kind: 'deposit-interest', holding });
 
-  const accountHandlers: AccountHandlers = {
+  const accountHandlers = useStableHandlers<AccountHandlers>({
     onEditAccount: handleOpenEditAccount,
     onCorrectBalance: (account) => openMoneySheet({ kind: 'balance', account }),
     onArchiveAccount: (account) => void handleArchiveAccount(account, true),
     onOpenAccount: openAccount,
-  };
-  const investmentHandlers: InvestmentHandlers = {
+  });
+  const investmentHandlers = useStableHandlers<InvestmentHandlers>({
     onEditInvestment: (investment) => openMoneySheet({ kind: 'investment', investment }),
     onDeleteInvestment: (investment) => void handleDeleteInvestment(investment),
     onTrade: (type, investment) =>
@@ -2573,12 +2628,11 @@ export default function App({
         kind: holding.investment.kind === 'fixed_deposit' ? 'deposit' : 'investment-details',
         holding,
       }),
-  };
+  });
   const openedInvestmentId =
     moneySheet && 'holding' in moneySheet.target ? moneySheet.target.holding.investment.id : '';
   const openedPersonId = moneySheet?.target.kind === 'person' ? moneySheet.target.person.id : '';
   const openedPerson = [...owed.open, ...owed.settled].find((row) => row.person.id === openedPersonId);
-  const openPerson = (person: Person) => openMoneySheet({ kind: 'person', person });
   const openedCreditId = moneySheet?.target.kind === 'credit' ? moneySheet.target.accountId : '';
   const openedPlanId =
     moneySheet?.target.kind === 'installments' ? (moneySheet.target.current?.plan.id ?? '') : '';
@@ -2599,6 +2653,38 @@ export default function App({
       personId: person.id,
       amountInput: minorToInputString(Math.abs(balanceMinor), settings.currency),
     });
+  /** Everything else a page can ask for. */
+  const pageHandlers = useStableHandlers({
+    openPage: (next: AppRoute) => navigate({ route: next }),
+    openPlan: (nextTab: PlanTab) => navigate({ route: 'plan', planTab: nextTab }),
+    openBank: (institutionId: string) => navigate({ route: 'institutions', institutionId }),
+    openCategory: (categoryId: string, month: string) => {
+      setFilters({ ...DEFAULT_FILTERS, categoryId, month });
+      navigate({ route: 'transactions' });
+    },
+    clearFilters: () => setFilters(DEFAULT_FILTERS),
+    clearError: () => setActionError(''),
+    addExpense: () => openNewTransaction('expense'),
+    repeatEntry: (tx: Transaction) => void handleRepeatTransaction(tx),
+    deleteEntry: (tx: Transaction) => void handleDeleteTransaction(tx),
+    addAccount: () => handleOpenNewAccount(),
+    addCard: () => handleOpenNewAccount('', 'card'),
+    addLoan: () => handleOpenNewAccount('', 'loan'),
+    unarchiveAccount: (account: Account) => void handleArchiveAccount(account, false),
+    addInvestment: () => openMoneySheet({ kind: 'investment' }),
+    addInvestmentAt: (institutionId: string) => openMoneySheet({ kind: 'investment', institutionId }),
+    confirmDepositInterest,
+    deleteInstitution: (institution: Institution) => void handleDeleteInstitution(institution),
+    recordBill: (rule: RecurringRule) => openMoneySheet({ kind: 'record', rule }),
+    addPerson: () => openMoneySheet({ kind: 'person-form' }),
+    editPerson: (person: Person) => openMoneySheet({ kind: 'person-form', person }),
+    deletePerson: (person: Person) => void handleDeletePerson(person),
+    openPerson: (person: Person) => openMoneySheet({ kind: 'person', person }),
+    addOwedEntry: () => openNewTransaction('gave'),
+    settleWith,
+    changeCurrency: (currency: CurrencyCode) =>
+      void updateSettings({ currency }, `Display currency set to ${currency}`),
+  });
   /** For the sheets with everything about one investment or person. */
   const entriesOf = (belongs: (tx: Transaction) => boolean) => ({
     entries: transactions
@@ -2649,22 +2735,30 @@ export default function App({
     );
   };
 
+  const pageSkeleton = (
+    <div className="max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-10 pt-4 md:pt-8 lg:pt-10">
+      <LoadingLedgerSkeleton />
+    </div>
+  );
+
   if (status === 'welcome') {
-    return <WelcomeView email={email} onReady={applySnapshot} onSignOut={onSignOut} />;
+    return (
+      <Suspense fallback={null}>
+        <WelcomePage email={email} onReady={applySnapshot} onSignOut={onSignOut} />
+      </Suspense>
+    );
   }
 
   return (
     <AppShell
       route={route}
       title={openInstitution ? openInstitution.name : undefined}
-      onNavigate={(next) => navigate({ route: next })}
+      onNavigate={pageHandlers.openPage}
       onBack={goBack}
-      theme={settings.theme}
-      onToggleTheme={() =>
-        void updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
-      }
+      isDark={isDark}
+      onToggleTheme={() => changeTheme(isDark ? 'light' : 'dark')}
       onAddEntry={() => openNewTransaction('expense')}
-      onOpenVoice={() => setVoiceOpen(true)}
+      onOpenVoice={() => void openVoice()}
     >
       {actionError && (
         <div
@@ -2684,210 +2778,197 @@ export default function App({
         </div>
       )}
 
-      {status === 'loading' ? (
-        <div className="max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-10 pt-4 md:pt-8 lg:pt-10">
-          <LoadingLedgerSkeleton />
-        </div>
-      ) : status === 'error' ? (
-        <div className="px-4 py-16">
-          <ErrorState message={loadError} onRetry={() => void loadData()} />
-        </div>
-      ) : route === 'overview' ? (
-        <OverviewView
-          accounts={accounts}
-          categories={categories}
-          transactions={transactions}
-          budgets={budgets}
-          recurring={recurring}
-          goals={goals}
-          people={people}
-          owed={owed}
-          investments={investments}
-          portfolio={portfolio}
-          banks={banks}
-          balances={balances}
-          currency={settings.currency}
-          selectedMonth={selectedMonth}
-          onMonthChange={setSelectedMonth}
-          onOpenNewTransaction={openNewTransaction}
-          onEditTransaction={openEditTransaction}
-          onRepeatTransaction={(tx) => void handleRepeatTransaction(tx)}
-          onDeleteTransaction={(tx) => void handleDeleteTransaction(tx)}
-          onViewAllTransactions={() => navigate({ route: 'transactions' })}
-          credit={credit}
-          onOpenAccount={openAccount}
-          onPayCredit={creditHandlers.onPay}
-          onOpenPerson={openPerson}
-          onOpenInvestments={() => navigate({ route: 'investments' })}
-          onOpenInvestment={investmentHandlers.onOpenInvestment}
-          onOpenBanks={(institutionId) => navigate({ route: 'institutions', institutionId })}
-          onManageAccounts={() => navigate({ route: 'accounts' })}
-          onOpenPlan={(nextTab) => navigate({ route: 'plan', planTab: nextTab })}
-          onRecordRecurring={(rule) => openMoneySheet({ kind: 'record', rule })}
-          onConfirmInterest={confirmDepositInterest}
-          onEndDeposit={investmentHandlers.onEndDeposit}
-        />
-      ) : route === 'transactions' ? (
-        <TransactionsView
-          accounts={accounts}
-          categories={categories}
-          transactions={transactions}
-          people={people}
-          personBalances={personBalances}
-          investments={investments}
-          holdings={portfolio.byId}
-          currency={settings.currency}
-          filters={filters}
-          onFiltersChange={setFilters}
-          onClearFilters={() => setFilters(DEFAULT_FILTERS)}
-          onOpenNewTransaction={() => openNewTransaction('expense')}
-          onEditTransaction={openEditTransaction}
-          onRepeatTransaction={(tx) => void handleRepeatTransaction(tx)}
-          onDeleteTransaction={(tx) => void handleDeleteTransaction(tx)}
-          searchInputRef={searchInputRef}
-        />
-      ) : route === 'accounts' ? (
-        <AccountsView
-          accounts={accounts}
-          institutions={institutions}
-          transactions={transactions}
-          balances={balances}
-          laterBalances={laterBalances}
-          currency={settings.currency}
-          credit={credit}
-          onAddAccount={() => handleOpenNewAccount()}
-          onAddCard={() => handleOpenNewAccount('', 'card')}
-          onAddLoan={() => handleOpenNewAccount('', 'loan')}
-          {...accountHandlers}
-          onUnarchiveAccount={(account) => void handleArchiveAccount(account, false)}
-        />
-      ) : route === 'investments' ? (
-        <InvestmentsView
-          portfolio={portfolio}
-          institutions={institutions}
-          currency={settings.currency}
-          canTrade={canTrade}
-          handlers={investmentHandlers}
-          onAdd={() => openMoneySheet({ kind: 'investment' })}
-          onConfirmInterest={confirmDepositInterest}
-        />
-      ) : route === 'institutions' ? (
-        <InstitutionsView
-          institutionId={location.institutionId}
-          institutions={institutions}
-          overview={banks}
-          accounts={accounts}
-          investments={investments}
-          transactions={transactions}
-          balances={balances}
-          laterBalances={laterBalances}
-          currency={settings.currency}
-          canTrade={canTrade}
-          errorMessage={actionError}
-          onOpenSheet={() => setActionError('')}
-          onOpen={(institutionId) => navigate({ route: 'institutions', institutionId })}
-          onOpenList={() => navigate({ route: 'institutions' })}
-          onAdd={handleAddInstitution}
-          onRename={handleRenameInstitution}
-          onDelete={(institution) => void handleDeleteInstitution(institution)}
-          onLink={handleLinkInstitution}
-          credit={credit}
-          onAddAccount={handleOpenNewAccount}
-          onAddInvestment={(institutionId) => openMoneySheet({ kind: 'investment', institutionId })}
-          accountHandlers={accountHandlers}
-          investmentHandlers={investmentHandlers}
-        />
-      ) : route === 'plan' ? (
-        <PlanView
-          tab={planTab}
-          onTabChange={(nextTab) => navigate({ route: 'plan', planTab: nextTab })}
-          accounts={accounts}
-          balances={balances}
-          holdings={portfolio.open}
-          categories={categories}
-          transactions={transactions}
-          budgets={budgets}
-          recurring={recurring}
-          goals={goals}
-          owed={owed}
-          currency={settings.currency}
-          selectedMonth={selectedMonth}
-          errorMessage={actionError}
-          onOpenSheet={() => setActionError('')}
-          onMonthChange={setSelectedMonth}
-          onSaveBudget={handleSaveBudget}
-          onDeleteBudget={handleDeleteBudget}
-          onSaveRecurring={handleSaveRecurring}
-          onDeleteRecurring={handleDeleteRecurring}
-          onRecordRecurring={(rule) => openMoneySheet({ kind: 'record', rule })}
-          onSkipRecurring={handleSkipRecurring}
-          onToggleRecurringActive={handleToggleRecurringActive}
-          onSaveGoal={handleSaveGoal}
-          onAdjustGoalSaved={handleAdjustGoalSaved}
-          onDeleteGoal={handleDeleteGoal}
-          onAddPerson={() => openMoneySheet({ kind: 'person-form' })}
-          onEditPerson={(person) => openMoneySheet({ kind: 'person-form', person })}
-          onDeletePerson={(person) => void handleDeletePerson(person)}
-          onAddOwedEntry={() => openNewTransaction('gave')}
-          onSettle={settleWith}
-          onOpenPerson={openPerson}
-          onFilterByCategory={(categoryId, month) => {
-            setFilters({ ...DEFAULT_FILTERS, categoryId, month });
-            navigate({ route: 'transactions' });
-          }}
-        />
-      ) : route === 'reports' ? (
-        <ReportsView
-          accounts={accounts}
-          categories={categories}
-          transactions={transactions}
-          investments={investments}
-          investmentValues={investmentValues}
-          installmentPlans={installmentPlans}
-          currency={settings.currency}
-          selectedMonth={selectedMonth}
-          onMonthChange={setSelectedMonth}
-          onFilterByCategory={(categoryId, month) => {
-            setFilters({ ...DEFAULT_FILTERS, categoryId, month });
-            navigate({ route: 'transactions' });
-          }}
-        />
-      ) : (
-        <SettingsView
-          email={email}
-          onSignOut={onSignOut}
-          currency={settings.currency}
-          theme={settings.theme}
-          accounts={accounts}
-          institutions={institutions}
-          categories={categories}
-          transactions={transactions}
-          budgets={budgets}
-          recurring={recurring}
-          goals={goals}
-          people={people}
-          investments={investments}
-          investmentValues={investmentValues}
-          installmentPlans={installmentPlans}
-          transactionCountByCategory={transactionCountByCategory}
-          onCurrencyChange={(code: CurrencyCode) =>
-            void updateSettings({ currency: code }, `Display currency set to ${code}`)
-          }
-          onThemeChange={(mode: ThemeMode) =>
-            void updateSettings({ theme: mode }, `Switched to ${mode} mode`)
-          }
-          onManageAccounts={() => navigate({ route: 'accounts' })}
-          onManageBanks={() => navigate({ route: 'institutions' })}
-          onAddCategory={handleAddCategory}
-          onRenameCategory={handleRenameCategory}
-          onMergeCategory={handleMergeCategory}
-          onDeleteCategory={handleDeleteCategory}
-          onImportCsvTransactions={handleImportCsvTransactions}
-          onRestoreBackup={handleRestoreBackup}
-          onResetSampleData={handleResetSampleData}
-          onStartEmpty={handleStartEmpty}
-        />
-      )}
+      <ErrorBoundary resetKey={toHash(location)}>
+        <Suspense fallback={pageSkeleton}>
+          {status === 'loading' ? (
+            pageSkeleton
+          ) : status === 'error' ? (
+            <div className="px-4 py-16">
+              <ErrorState message={loadError} onRetry={() => void loadData()} />
+            </div>
+          ) : route === 'overview' ? (
+            <HomePage
+              accounts={accounts}
+              categories={categories}
+              transactions={transactions}
+              budgets={budgets}
+              recurring={recurring}
+              goals={goals}
+              people={people}
+              owed={owed}
+              investments={investments}
+              portfolio={portfolio}
+              banks={banks}
+              balances={balances}
+              currency={settings.currency}
+              selectedMonth={selectedMonth}
+              onMonthChange={setSelectedMonth}
+              onOpenNewTransaction={openNewTransaction}
+              onEditTransaction={openEditTransaction}
+              onRepeatTransaction={pageHandlers.repeatEntry}
+              onDeleteTransaction={pageHandlers.deleteEntry}
+              onOpenPage={pageHandlers.openPage}
+              credit={credit}
+              onOpenAccount={accountHandlers.onOpenAccount}
+              onPayCredit={creditHandlers.onPay}
+              onOpenInvestment={investmentHandlers.onOpenInvestment}
+              onOpenPlan={pageHandlers.openPlan}
+              onRecordRecurring={pageHandlers.recordBill}
+              onConfirmInterest={pageHandlers.confirmDepositInterest}
+              onEndDeposit={investmentHandlers.onEndDeposit}
+            />
+          ) : route === 'transactions' ? (
+            <HistoryPage
+              accounts={accounts}
+              categories={categories}
+              transactions={transactions}
+              people={people}
+              personBalances={personBalances}
+              investments={investments}
+              holdings={portfolio.byId}
+              currency={settings.currency}
+              filters={filters}
+              onFiltersChange={setFilters}
+              onClearFilters={pageHandlers.clearFilters}
+              onOpenNewTransaction={pageHandlers.addExpense}
+              onEditTransaction={openEditTransaction}
+              onRepeatTransaction={pageHandlers.repeatEntry}
+              onDeleteTransaction={pageHandlers.deleteEntry}
+              searchInputRef={searchInputRef}
+            />
+          ) : route === 'accounts' ? (
+            <AccountsPage
+              accounts={accounts}
+              institutions={institutions}
+              transactions={transactions}
+              balances={balances}
+              laterBalances={laterBalances}
+              currency={settings.currency}
+              credit={credit}
+              onAddAccount={pageHandlers.addAccount}
+              onAddCard={pageHandlers.addCard}
+              onAddLoan={pageHandlers.addLoan}
+              {...accountHandlers}
+              onUnarchiveAccount={pageHandlers.unarchiveAccount}
+            />
+          ) : route === 'investments' ? (
+            <InvestmentsPage
+              portfolio={portfolio}
+              institutions={institutions}
+              currency={settings.currency}
+              canTrade={canTrade}
+              handlers={investmentHandlers}
+              onAdd={pageHandlers.addInvestment}
+              onConfirmInterest={pageHandlers.confirmDepositInterest}
+            />
+          ) : route === 'institutions' ? (
+            <BanksPage
+              institutionId={location.institutionId}
+              institutions={institutions}
+              overview={banks}
+              accounts={accounts}
+              investments={investments}
+              transactions={transactions}
+              balances={balances}
+              laterBalances={laterBalances}
+              currency={settings.currency}
+              canTrade={canTrade}
+              errorMessage={actionError}
+              onOpenSheet={pageHandlers.clearError}
+              onOpen={pageHandlers.openBank}
+              onOpenPage={pageHandlers.openPage}
+              onAdd={handleAddInstitution}
+              onRename={handleRenameInstitution}
+              onDelete={pageHandlers.deleteInstitution}
+              onLink={handleLinkInstitution}
+              credit={credit}
+              onAddAccount={handleOpenNewAccount}
+              onAddInvestment={pageHandlers.addInvestmentAt}
+              accountHandlers={accountHandlers}
+              investmentHandlers={investmentHandlers}
+            />
+          ) : route === 'plan' ? (
+            <PlanPage
+              tab={planTab}
+              onTabChange={pageHandlers.openPlan}
+              accounts={accounts}
+              balances={balances}
+              holdings={portfolio.open}
+              categories={categories}
+              transactions={transactions}
+              budgets={budgets}
+              recurring={recurring}
+              goals={goals}
+              owed={owed}
+              currency={settings.currency}
+              selectedMonth={selectedMonth}
+              errorMessage={actionError}
+              onOpenSheet={pageHandlers.clearError}
+              onMonthChange={setSelectedMonth}
+              onSaveBudget={handleSaveBudget}
+              onDeleteBudget={handleDeleteBudget}
+              onSaveRecurring={handleSaveRecurring}
+              onDeleteRecurring={handleDeleteRecurring}
+              onRecordRecurring={pageHandlers.recordBill}
+              onSkipRecurring={handleSkipRecurring}
+              onToggleRecurringActive={handleToggleRecurringActive}
+              onSaveGoal={handleSaveGoal}
+              onAdjustGoalSaved={handleAdjustGoalSaved}
+              onDeleteGoal={handleDeleteGoal}
+              onAddPerson={pageHandlers.addPerson}
+              onEditPerson={pageHandlers.editPerson}
+              onDeletePerson={pageHandlers.deletePerson}
+              onAddOwedEntry={pageHandlers.addOwedEntry}
+              onSettle={pageHandlers.settleWith}
+              onOpenPerson={pageHandlers.openPerson}
+              onFilterByCategory={pageHandlers.openCategory}
+            />
+          ) : route === 'reports' ? (
+            <ReportsPage
+              accounts={accounts}
+              categories={categories}
+              transactions={transactions}
+              investments={investments}
+              investmentValues={investmentValues}
+              installmentPlans={installmentPlans}
+              currency={settings.currency}
+              selectedMonth={selectedMonth}
+              onMonthChange={setSelectedMonth}
+              onFilterByCategory={pageHandlers.openCategory}
+            />
+          ) : (
+            <SettingsPage
+              email={email}
+              onSignOut={onSignOut}
+              currency={settings.currency}
+              theme={settings.theme}
+              accounts={accounts}
+              institutions={institutions}
+              categories={categories}
+              transactions={transactions}
+              budgets={budgets}
+              recurring={recurring}
+              goals={goals}
+              people={people}
+              investments={investments}
+              investmentValues={investmentValues}
+              installmentPlans={installmentPlans}
+              transactionCountByCategory={transactionCountByCategory}
+              onCurrencyChange={pageHandlers.changeCurrency}
+              onThemeChange={changeTheme}
+              onOpenPage={pageHandlers.openPage}
+              onAddCategory={handleAddCategory}
+              onRenameCategory={handleRenameCategory}
+              onMergeCategory={handleMergeCategory}
+              onDeleteCategory={handleDeleteCategory}
+              onImportCsvTransactions={handleImportCsvTransactions}
+              onRestoreBackup={handleRestoreBackup}
+              onResetSampleData={handleResetSampleData}
+              onStartEmpty={handleStartEmpty}
+            />
+          )}
+        </Suspense>
+      </ErrorBoundary>
 
       <TransactionDrawer
         isOpen={txDrawerOpen}
@@ -2918,7 +2999,7 @@ export default function App({
         onClose={() => setTxDrawerOpen(false)}
         onUseVoice={() => {
           setTxDrawerOpen(false);
-          setVoiceOpen(true);
+          void openVoice();
         }}
         onAddAccount={() => {
           setTxDrawerOpen(false);
@@ -3197,24 +3278,26 @@ export default function App({
         />
       )}
 
-      <VoiceEntrySheet
-        isOpen={voiceOpen}
-        accounts={activeAccounts}
-        categories={categories}
-        people={peopleByBalance}
-        investments={investmentsByUse}
-        institutions={institutions}
-        holdings={portfolio.byId}
-        balanceFor={balanceFor}
-        transactions={transactions}
-        currency={settings.currency}
-        onClose={() => setVoiceOpen(false)}
-        onViewHistory={() => {
-          setVoiceOpen(false);
-          navigate({ route: 'transactions' });
-        }}
-        onApprove={handleApproveVoiceItems}
-      />
+      {VoiceSheet && (
+        <VoiceSheet
+          isOpen={voiceOpen}
+          accounts={activeAccounts}
+          categories={categories}
+          people={peopleByBalance}
+          investments={investmentsByUse}
+          institutions={institutions}
+          holdings={portfolio.byId}
+          balanceFor={balanceFor}
+          transactions={transactions}
+          currency={settings.currency}
+          onClose={() => setVoiceOpen(false)}
+          onViewHistory={() => {
+            setVoiceOpen(false);
+            navigate({ route: 'transactions' });
+          }}
+          onApprove={handleApproveVoiceItems}
+        />
+      )}
 
       <UndoToast
         entry={undoEntry}

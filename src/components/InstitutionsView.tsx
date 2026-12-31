@@ -5,6 +5,7 @@ import {
   INVESTMENT_KIND_LABELS,
   type Account,
   type AccountType,
+  type AppRoute,
   type CurrencyCode,
   type Institution,
   type Investment,
@@ -38,8 +39,9 @@ import {
   card,
   Field,
   FieldError,
-  PageHeading,
+  NameAmount,
   pageClass,
+  PageHeading,
   SectionBar,
 } from './ui';
 
@@ -73,7 +75,7 @@ export function InstitutionsView({
   errorMessage,
   onOpenSheet,
   onOpen,
-  onOpenList,
+  onOpenPage,
   onAdd,
   onRename,
   onDelete,
@@ -100,7 +102,7 @@ export function InstitutionsView({
   /** Clears the last error, so a form never opens with an old one. */
   onOpenSheet: () => void;
   onOpen: (institutionId: string) => void;
-  onOpenList: () => void;
+  onOpenPage: (route: AppRoute) => void;
   /** Resolves to the new one's id, or null when saving failed. */
   onAdd: (name: string) => Promise<string | null>;
   onRename: (institution: Institution, name: string) => Promise<boolean>;
@@ -155,7 +157,7 @@ export function InstitutionsView({
           title="This bank isn’t here any more"
           description="It was deleted, or the link is from another ledger."
           action={
-            <button type="button" onClick={onOpenList} className={btnPrimary}>
+            <button type="button" onClick={() => onOpenPage('institutions')} className={btnPrimary}>
               See all banks
             </button>
           }
@@ -198,18 +200,11 @@ export function InstitutionsView({
                     >
                       <BankBadge institution={institution} />
                       <span className="min-w-0 flex-1">
-                        <span className="flex flex-col sm:flex-row sm:items-baseline justify-between sm:gap-3">
-                          <span className="min-w-0 text-[15px] font-semibold text-ink leading-snug break-words">
-                            {institution.name}
-                          </span>
-                          <span
-                            className={`tabular-amount text-[15px] font-semibold shrink-0 ${
-                              totalMinor < 0 ? 'text-expense' : 'text-ink'
-                            }`}
-                          >
-                            {formatMinor(totalMinor, currency, { hideCurrency: true })}
-                          </span>
-                        </span>
+                        <NameAmount
+                          name={institution.name}
+                          amount={formatMinor(totalMinor, currency, { hideCurrency: true })}
+                          tone={totalMinor < 0 ? 'text-expense' : undefined}
+                        />
                         <span className="block text-[13px] text-ink-muted leading-snug mt-0.5">
                           {describeContents(own, holdings.map((h) => h.investment)) || 'Nothing here yet'}
                         </span>

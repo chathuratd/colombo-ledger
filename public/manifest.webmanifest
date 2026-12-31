@@ -13,5 +13,17 @@
     { "src": "/icon-192.png", "type": "image/png", "sizes": "192x192", "purpose": "any" },
     { "src": "/icon-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any" },
     { "src": "/icon-512.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "Add expense",
+      "url": "/#/add",
+      "icons": [{ "src": "/shortcut-add.png", "type": "image/png", "sizes": "192x192", "purpose": "any maskable" }]
+    },
+    {
+      "name": "Voice entry",
+      "url": "/#/voice",
+      "icons": [{ "src": "/shortcut-voice.png", "type": "image/png", "sizes": "192x192", "purpose": "any maskable" }]
+    }
   ]
 }

@@ -217,6 +217,16 @@ How they work:
 `npm run dev` can turn reminders on and send a test once the same settings are in `.env.local`, but nothing
 starts the daily checks there.
 
+## On a phone
+
+- Install it from the browser's menu (**Install app**, or **Add to Home Screen** on an iPhone). On Android,
+  holding its icon then offers **Add expense** and **Voice entry**. They open `/#/add` and `/#/voice`, set in
+  `public/manifest.webmanifest`. An app that is already installed picks up changes there after a day or so.
+- Without a connection it shows a page of its own (`public/offline.html`). Nothing from the ledger is kept
+  on the device.
+- **Appearance** is chosen on each device. **Automatic** follows the device's own setting.
+- What History is filtered by is in its address, so it survives a reload and can be bookmarked.
+
 ## Email sign-in
 
 People sign up with an email address and a password. In Supabase, under Authentication:

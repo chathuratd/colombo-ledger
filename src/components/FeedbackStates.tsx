@@ -7,8 +7,8 @@ export function LoadingLedgerSkeleton({ rows = 4 }: { rows?: number }) {
   return (
     <div className="space-y-4 animate-pulse" aria-busy="true" aria-label="Loading ledger data">
       <div className="h-[200px] rounded-3xl bg-subtle" />
-      <div className="grid grid-cols-4 gap-2">
-        {[0, 1, 2, 3].map((i) => (
+      <div className="grid grid-cols-5 gap-1.5 sm:gap-3">
+        {[0, 1, 2, 3, 4].map((i) => (
           <div key={i} className="h-14 sm:h-12 rounded-2xl bg-subtle" />
         ))}
       </div>
@@ -33,10 +33,13 @@ export function ErrorState({
   title = 'Could not load your ledger',
   message,
   onRetry,
+  actions,
 }: {
   title?: string;
   message: string;
   onRetry?: () => void;
+  /** Buttons, for when trying again isn't the way out. */
+  actions?: ReactNode;
 }) {
   return (
     <div
@@ -60,6 +63,7 @@ export function ErrorState({
           Try again
         </button>
       )}
+      {actions && <div className="flex flex-wrap justify-center gap-2.5">{actions}</div>}
     </div>
   );
 }

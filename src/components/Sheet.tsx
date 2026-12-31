@@ -9,6 +9,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { useUnloadWarning } from '../lib/useUnloadWarning';
 import { btnDangerSolid, btnSecondary } from './ui';
 
 const EXIT_MS = 150;
@@ -137,6 +138,8 @@ export function Sheet({
       viewport.removeEventListener('scroll', update);
     };
   }, [open, mounted]);
+
+  useUnloadWarning(open && isDirty);
 
   if (!mounted) return null;
 
