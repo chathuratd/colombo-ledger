@@ -10,22 +10,23 @@ import {
   HandCoins,
   Sprout,
 } from 'lucide-react';
-import { useState } from 'react';
-import {
-  ACCOUNT_TYPE_LABELS,
-  type Account,
-  type Budget,
-  type Category,
-  type CurrencyCode,
-  type Investment,
-  type Person,
-  type RecurringRule,
-  type SavingsGoal,
-  type Transaction,
-  type TransactionType,
+import { useState, type ReactNode } from 'react';
+import type {
+  Account,
+  AppRoute,
+  Budget,
+  Category,
+  CurrencyCode,
+  Investment,
+  Person,
+  RecurringRule,
+  SavingsGoal,
+  Transaction,
+  TransactionType,
 } from '../types';
 import { formatMonthLabel, formatShortDate, toLocalIsoDate } from '../lib/dates';
-import { depositInfo, depositsDue, maturityText } from '../lib/fixedDeposits';
+import { depositsDue } from '../lib/fixedDeposits';
+import { summarizeHome, type SummaryKind } from '../lib/homeSummary';
 import type { InstitutionOverview } from '../lib/institutions';
 import { computeMonthlySummary, computeNetWorth, groupTransactionsByDay } from '../lib/ledger';
 import type { Holding, Portfolio } from '../lib/investments';
@@ -35,20 +36,17 @@ import type { OwedSummary } from '../lib/owed';
 import { computeBudgetProgress, getDueRecurringRules } from '../lib/planning';
 import { computeSafeToSpend } from '../lib/safeToSpend';
 import { creditDue, laterInstallmentsMinor, type Credit } from '../lib/credit';
-import { ACCOUNT_GROUP_LABELS, countAccounts, groupAccounts, netBalanceParts } from '../lib/accountGroups';
-import { AccountBadge } from './AccountIcon';
-import { BanksCard } from './BanksCard';
+import { countAccounts, netBalanceParts } from '../lib/accountGroups';
+import { BudgetsCard } from './BudgetsCard';
 import { DayGroupList } from './DayGroupList';
 import { CreditDueCard } from './CreditDueCard';
-import { creditSummary } from './CreditDetailsSheet';
 import { DepositsDueCard } from './DepositsDueCard';
 import { EmptyState } from './FeedbackStates';
-import { GainText, InvestmentBadge } from './InvestmentParts';
-import { OwedAmount } from './OwedView';
+import { HoldingsCard } from './HoldingsCard';
 import { SafeToSpendSheet } from './SafeToSpendSheet';
 import { btnPrimary, btnSecondary, btnSoft, card, cardLink, MonthSwitcher, ProgressBar } from './ui';
 
-const RECENT_LIMIT = 8;
+const RECENT_LIMIT = 5;
 
 const QUICK_ENTRIES: Array<{ type: TransactionType; label: string; icon: typeof ArrowUpRight }> = [
   { type: 'expense', label: 'Expense', icon: ArrowUpRight },
@@ -59,35 +57,32 @@ const QUICK_ENTRIES: Array<{ type: TransactionType; label: string; icon: typeof 
 ];
 
 /** A line at the bottom of the balance panel that opens something. */
-const heroRow =
-  'w-full min-h-14 pt-2 border-t border-hero-ink/15 flex items-center gap-3 text-left';
-
-function HeroFigures({
-  items,
-  currency,
+function HeroRow({
+  label,
+  value,
+  onClick,
+  opensDialog = false,
+  className,
 }: {
-  items: Array<{ label: string; minor: number }>;
-  currency: CurrencyCode;
+  label: ReactNode;
+  value: string;
+  onClick: () => void;
+  opensDialog?: boolean;
+  className: string;
 }) {
   return (
-    <>
-      <span
-        className={`min-w-0 flex-1 gap-x-6 ${
-          // Four don't fit side by side, so they line up two by two.
-          items.length > 3 ? 'grid grid-cols-2 gap-y-2' : 'flex flex-wrap gap-y-1'
-        }`}
-      >
-        {items.map((item) => (
-          <span key={item.label} className="min-w-0">
-            <span className="block text-[13px] text-hero-muted">{item.label}</span>
-            <span className="block text-[17px] font-semibold tabular-nums break-words">
-              {formatMinor(item.minor, currency, { hideCurrency: true })}
-            </span>
-          </span>
-        ))}
+    <button
+      type="button"
+      onClick={onClick}
+      aria-haspopup={opensDialog ? 'dialog' : undefined}
+      className={`w-full min-h-14 pt-2 border-t border-hero-ink/15 flex items-center gap-3 text-left ${className}`}
+    >
+      <span className="min-w-0 flex-1">
+        <span className="text-[13px] text-hero-muted inline-flex items-center gap-1.5">{label}</span>
+        <span className="block text-[17px] font-semibold tabular-nums break-words">{value}</span>
       </span>
       <ChevronRight className="w-4 h-4 shrink-0 -mr-1.5" aria-hidden="true" />
-    </>
+    </button>
   );
 }
 
@@ -111,15 +106,11 @@ export function OverviewView({
   onEditTransaction,
   onRepeatTransaction,
   onDeleteTransaction,
-  onViewAllTransactions,
+  onOpenPage,
   credit,
   onOpenAccount,
   onPayCredit,
-  onOpenPerson,
-  onOpenInvestments,
   onOpenInvestment,
-  onOpenBanks,
-  onManageAccounts,
   onOpenPlan,
   onRecordRecurring,
   onConfirmInterest,
@@ -144,17 +135,12 @@ export function OverviewView({
   onEditTransaction: (tx: Transaction) => void;
   onRepeatTransaction: (tx: Transaction) => void;
   onDeleteTransaction: (tx: Transaction) => void;
-  onViewAllTransactions: () => void;
+  onOpenPage: (route: AppRoute) => void;
   credit: Credit;
   onOpenAccount: (account: Account) => void;
   /** Pays a card or a loan. */
   onPayCredit: (account: Account) => void;
-  onOpenPerson: (person: Person) => void;
-  onOpenInvestments: () => void;
   onOpenInvestment: (holding: Holding) => void;
-  /** Opens one bank, or the list of them. */
-  onOpenBanks: (institutionId?: string) => void;
-  onManageAccounts: () => void;
   onOpenPlan: (tab: PlanTab) => void;
   onRecordRecurring: (rule: RecurringRule) => void;
   onConfirmInterest: (holding: Holding) => void;
@@ -164,25 +150,17 @@ export function OverviewView({
   const activeAccounts = accounts.filter((a) => !a.archived);
   /** The ones in the net balance. */
   const ownAccounts = activeAccounts.filter((a) => a.type !== 'loan');
-  const hasLoans = accounts.some((a) => a.type === 'loan' && (!a.archived || balances[a.id]));
-  const groups = groupAccounts(activeAccounts);
-  const accountLists =
-    groups.length > 0
-      ? groups
-      : [{ kind: 'accounts' as const, label: ACCOUNT_GROUP_LABELS.accounts, accounts: [] }];
   const personMap = Object.fromEntries(people.map((p) => [p.id, p]));
   const investmentMap = Object.fromEntries(investments.map((i) => [i.id, i]));
   const accountMap = Object.fromEntries(accounts.map((a) => [a.id, a]));
   const categoryMap = Object.fromEntries(categories.map((c) => [c.id, c]));
 
   const netWorth = computeNetWorth(accounts, balances, laterInstallmentsMinor(credit));
-  /** Owed over months or years, so not in the net balance. */
-  const laterDebts = [
-    ...(hasLoans ? [{ label: 'Loans', minor: netWorth.loansMinor }] : []),
-    ...(netWorth.installmentsMinor < 0
-      ? [{ label: 'Later installments', minor: netWorth.installmentsMinor }]
-      : []),
-  ];
+  const summaryRows = summarizeHome({ accounts, balances, netWorth, portfolio, owed, banks }, currency);
+  const totalWorthMinor = netWorth.allOwedMinor + portfolio.valueMinor;
+  /** Without any of these it would only repeat the net balance. */
+  const hasMoreWorth =
+    portfolio.open.length > 0 || netWorth.loansMinor !== 0 || netWorth.installmentsMinor !== 0;
   const monthly = computeMonthlySummary(transactions, selectedMonth);
   const budgetRows = computeBudgetProgress(budgets, transactions, categories, selectedMonth);
   const dueReminders = getDueRecurringRules(recurring);
@@ -213,7 +191,7 @@ export function OverviewView({
         due={dueCredit}
         currency={currency}
         canPay={ownAccounts.some((a) => a.type !== 'card')}
-        onViewAll={onManageAccounts}
+        onViewAll={() => onOpenPage('accounts')}
         onOpen={onOpenAccount}
         onPay={onPayCredit}
       />
@@ -240,7 +218,9 @@ export function OverviewView({
                       {info.label}
                     </span>
                     {' · '}
-                    <span className="tabular-nums">{formatMinor(rule.amountMinor, currency)}</span>
+                    <span className="tabular-nums whitespace-nowrap">
+                      {formatMinor(rule.amountMinor, currency)}
+                    </span>
                   </p>
                 </div>
                 <button
@@ -262,7 +242,7 @@ export function OverviewView({
         currency={currency}
         canConfirm={ownAccounts.length > 0}
         limit={2}
-        onViewAll={onOpenInvestments}
+        onViewAll={() => onOpenPage('investments')}
         onOpen={onOpenInvestment}
         onConfirmInterest={onConfirmInterest}
         onEndDeposit={onEndDeposit}
@@ -270,14 +250,14 @@ export function OverviewView({
     </div>
   );
 
-  const banksCard = (
-    <BanksCard
-      overview={banks}
-      currency={currency}
-      onOpen={(institutionId) => onOpenBanks(institutionId)}
-      onOpenAll={() => onOpenBanks()}
-    />
-  );
+  const budgetsCard = <BudgetsCard rows={budgetRows} onOpenPlan={() => onOpenPlan('budgets')} />;
+
+  const openSummary = (kind: SummaryKind) => {
+    if (kind === 'investments') onOpenPage('investments');
+    else if (kind === 'owed') onOpenPlan('owed');
+    else if (kind === 'banks') onOpenPage('institutions');
+    else onOpenPage('accounts');
+  };
 
   return (
     <div className="max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-10 pt-4 md:pt-8 lg:pt-10">
@@ -294,7 +274,7 @@ export function OverviewView({
               </h1>
               <button
                 type="button"
-                onClick={onManageAccounts}
+                onClick={() => onOpenPage('accounts')}
                 className="min-h-12 pl-3 -mr-2 inline-flex items-center gap-0.5 text-sm font-semibold text-hero-ink whitespace-nowrap rounded-full"
               >
                 {countAccounts(ownAccounts).join(', ') || '0 accounts'}
@@ -320,65 +300,29 @@ export function OverviewView({
               </dl>
             )}
             {activeAccounts.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setSafeOpen(true)}
-                aria-haspopup="dialog"
-                className={`mt-4 ${heroRow}`}
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="text-[13px] text-hero-muted inline-flex items-center gap-1.5">
+              <HeroRow
+                label={
+                  <>
                     {safe.safeMinor < 0 && (
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-hero-ink" aria-hidden="true" />
                     )}
-                    {safe.safeMinor < 0 ? 'Short by' : 'Safe to spend'} until{' '}
-                    {formatShortDate(safe.untilIso)}
-                  </span>
-                  <span className="block text-[17px] font-semibold tabular-nums break-words">
-                    {formatMinor(Math.abs(safe.safeMinor), currency)}
-                  </span>
-                </span>
-                <ChevronRight className="w-4 h-4 shrink-0 -mr-1.5" aria-hidden="true" />
-              </button>
+                    {safe.safeMinor < 0 ? 'Short by' : 'Safe to spend'} until {formatShortDate(safe.untilIso)}
+                  </>
+                }
+                value={formatMinor(Math.abs(safe.safeMinor), currency)}
+                onClick={() => setSafeOpen(true)}
+                opensDialog
+                className={`mt-4 ${hasMoreWorth ? '' : '-mb-2'}`}
+              />
             )}
-            {laterDebts.length > 0 && investments.length === 0 && (
-              <button type="button" onClick={onManageAccounts} className={`mt-2 ${heroRow}`}>
-                <HeroFigures
-                  currency={currency}
-                  items={[
-                    ...laterDebts,
-                    { label: 'Total worth', minor: netWorth.allOwedMinor },
-                  ]}
-                />
-              </button>
+            {hasMoreWorth && (
+              <HeroRow
+                label="Total worth"
+                value={formatMinor(totalWorthMinor, currency)}
+                onClick={() => onOpenPage('reports')}
+                className={`${activeAccounts.length > 0 ? 'mt-2' : 'mt-4'} -mb-2`}
+              />
             )}
-            <button
-              type="button"
-              onClick={onOpenInvestments}
-              className={`${activeAccounts.length > 0 ? 'mt-2' : 'mt-4'} -mb-2 ${heroRow}`}
-            >
-              {investments.length > 0 ? (
-                <HeroFigures
-                  currency={currency}
-                  items={[
-                    { label: 'Investments', minor: portfolio.valueMinor },
-                    ...laterDebts,
-                    {
-                      label: laterDebts.length > 0 ? 'Total worth' : 'Total with balance',
-                      minor: netWorth.allOwedMinor + portfolio.valueMinor,
-                    },
-                  ]}
-                />
-              ) : (
-                <>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13px] text-hero-muted">Investments</span>
-                    <span className="block text-[15px] font-semibold">Add what you hold</span>
-                  </span>
-                  <ChevronRight className="w-4 h-4 shrink-0 -mr-1.5" aria-hidden="true" />
-                </>
-              )}
-            </button>
           </section>
 
           {/* Quick entry */}
@@ -406,6 +350,9 @@ export function OverviewView({
               </button>
             ))}
           </section>
+
+          {/* These need action, so on phones they come before the figures. */}
+          {dueCards && <div className="lg:hidden">{dueCards}</div>}
 
           {/* Month cash flow */}
           <section aria-label="Monthly cash flow" className={`${card} p-4 sm:p-5`}>
@@ -462,9 +409,7 @@ export function OverviewView({
             </div>
           </section>
 
-          {/* These need action, so on phones they come before the activity list */}
-          {dueCards && <div className="lg:hidden">{dueCards}</div>}
-          <div className="lg:hidden empty:hidden">{banksCard}</div>
+          <div className="lg:hidden empty:hidden">{budgetsCard}</div>
 
           {/* Recent activity */}
           <section aria-labelledby="recent-heading">
@@ -475,7 +420,7 @@ export function OverviewView({
               {transactions.length > 0 && (
                 <button
                   type="button"
-                  onClick={onViewAllTransactions}
+                  onClick={() => onOpenPage('transactions')}
                   className={`${cardLink} inline-flex items-center gap-1`}
                 >
                   View all
@@ -510,194 +455,10 @@ export function OverviewView({
           </section>
         </div>
 
-        <aside aria-label="Banks, accounts, cards, investments, money owed, and budgets" className="min-w-0 space-y-4 lg:sticky lg:top-10">
+        <aside aria-label="What to pay, budgets, and what you have and owe" className="min-w-0 space-y-4 lg:sticky lg:top-10">
           {dueCards && <div className="hidden lg:block">{dueCards}</div>}
-          <div className="hidden lg:block empty:hidden">{banksCard}</div>
-
-          {accountLists.map(({ kind, label, accounts: list }) => (
-            <section key={kind} aria-labelledby={`${kind}-rail-heading`} className={`${card} overflow-hidden`}>
-              <div className="flex items-center justify-between gap-2 pl-4 sm:pl-5 pr-4 pt-2">
-                <h2 id={`${kind}-rail-heading`} className="text-base font-semibold text-ink">
-                  {label}
-                </h2>
-                <button
-                  type="button"
-                  onClick={onManageAccounts}
-                  aria-label={`Manage ${label.toLowerCase()}`}
-                  className={cardLink}
-                >
-                  Manage
-                </button>
-              </div>
-              {list.length === 0 ? (
-                <div className="px-4 sm:px-5 pb-5 space-y-3">
-                  <p className="text-sm text-ink-muted">
-                    Add a cash wallet, bank account, card, or digital wallet to track balances.
-                  </p>
-                  <button type="button" onClick={onManageAccounts} className={`${btnSecondary} w-full`}>
-                    Create account
-                  </button>
-                </div>
-              ) : (
-                <ul className="pb-1.5">
-                  {list.map((account) => {
-                    const balance = balances[account.id] ?? 0;
-                    const card = credit.cards[account.id];
-                    const loan = credit.loans[account.id];
-                    const [note] = creditSummary({ card, loan }, currency);
-                    return (
-                      <li key={account.id}>
-                        <button
-                          type="button"
-                          onClick={() => onOpenAccount(account)}
-                          aria-label={`${account.name}, ${formatMinor(balance, currency)}.${note ? ` ${note}.` : ''} ${card || loan ? 'See details' : 'View history'}`}
-                          className="w-full min-h-14 px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-subtle/60 active:bg-subtle transition-colors"
-                        >
-                          <AccountBadge account={account} className="size-9" />
-                          <span className="min-w-0 flex-1">
-                            <span className="block text-[15px] font-medium text-ink break-words">
-                              {account.name}
-                            </span>
-                            <span className="block text-[13px] text-ink-muted">
-                              {note ?? ACCOUNT_TYPE_LABELS[account.type]}
-                            </span>
-                          </span>
-                          <span
-                            className={`tabular-amount text-[15px] font-semibold shrink-0 ${
-                              balance < 0 ? 'text-expense' : 'text-ink'
-                            }`}
-                          >
-                            {formatMinor(balance, currency, { hideCurrency: true })}
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-          ))}
-
-          {portfolio.open.length > 0 && (
-            <section aria-labelledby="investments-rail-heading" className={`${card} overflow-hidden`}>
-              <div className="flex items-center justify-between gap-2 pl-4 sm:pl-5 pr-4 pt-2">
-                <h2 id="investments-rail-heading" className="text-base font-semibold text-ink">
-                  Investments
-                </h2>
-                <button type="button" onClick={onOpenInvestments} className={cardLink}>
-                  View all
-                </button>
-              </div>
-              <ul className="pb-1.5">
-                {portfolio.open.slice(0, 3).map((holding) => (
-                  <li key={holding.investment.id}>
-                    <button
-                      type="button"
-                      onClick={() => onOpenInvestment(holding)}
-                      className="w-full min-h-14 px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-subtle/60 active:bg-subtle transition-colors"
-                    >
-                      <InvestmentBadge kind={holding.investment.kind} className="size-9" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-[15px] font-medium text-ink break-words">
-                          {holding.investment.name}
-                        </span>
-                        {holding.investment.kind === 'fixed_deposit' ? (
-                          <span className="block text-[13px] text-ink-muted">
-                            {maturityText(depositInfo(holding)) || 'Fixed deposit'}
-                          </span>
-                        ) : (
-                          <GainText
-                            gainMinor={holding.gainMinor}
-                            costMinor={holding.costMinor}
-                            currency={currency}
-                          />
-                        )}
-                      </span>
-                      <span className="tabular-amount text-[15px] font-semibold text-ink shrink-0">
-                        {formatMinor(holding.valueMinor, currency, { hideCurrency: true })}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          {owed.open.length > 0 && (
-            <section aria-labelledby="owed-rail-heading" className={`${card} overflow-hidden`}>
-              <div className="flex items-center justify-between gap-2 pl-4 sm:pl-5 pr-4 pt-2">
-                <h2 id="owed-rail-heading" className="text-base font-semibold text-ink">
-                  Money owed
-                </h2>
-                <button type="button" onClick={() => onOpenPlan('owed')} className={cardLink}>
-                  View all
-                </button>
-              </div>
-              <ul className="pb-1.5">
-                {owed.open.slice(0, 3).map((row) => (
-                  <li key={row.person.id}>
-                    <button
-                      type="button"
-                      onClick={() => onOpenPerson(row.person)}
-                      className="w-full min-h-14 px-4 sm:px-5 py-2 flex items-center gap-3 text-left hover:bg-subtle/60 active:bg-subtle transition-colors"
-                    >
-                      <span className="min-w-0 flex-1 text-[15px] font-medium text-ink truncate">
-                        {row.person.name}
-                      </span>
-                      <OwedAmount balanceMinor={row.balanceMinor} currency={currency} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          {budgetRows.length > 0 && (
-            <section aria-labelledby="budgets-rail-heading" className={`${card} p-4 sm:p-5`}>
-              <div className="flex items-center justify-between gap-2 -mt-2">
-                <h2 id="budgets-rail-heading" className="text-base font-semibold text-ink">
-                  Budgets
-                </h2>
-                <button type="button" onClick={() => onOpenPlan('budgets')} className={cardLink}>
-                  Open plan
-                </button>
-              </div>
-              <ul className="space-y-3.5 mt-1">
-                {budgetRows.slice(0, 3).map((row) => {
-                  const isOver = row.status === 'over';
-                  const isNear = row.status === 'near';
-                  return (
-                    <li key={row.budget.id} className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-3 text-sm">
-                        <span className="font-medium text-ink truncate">{row.categoryName}</span>
-                        <span
-                          className={`shrink-0 inline-flex items-center gap-1 ${
-                            isOver
-                              ? 'text-expense font-semibold'
-                              : isNear
-                                ? 'text-warning font-semibold'
-                                : 'text-ink-muted'
-                          }`}
-                        >
-                          {(isOver || isNear) && (
-                            <AlertTriangle
-                              className="w-3.5 h-3.5"
-                              aria-label={isOver ? 'Over budget' : 'Near limit'}
-                            />
-                          )}
-                          <span className="tabular-amount">{row.percent}%</span>
-                        </span>
-                      </div>
-                      <ProgressBar
-                        percent={row.percent}
-                        tone={isOver ? 'expense' : isNear ? 'warning' : 'accent'}
-                      />
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
+          <div className="hidden lg:block empty:hidden">{budgetsCard}</div>
+          <HoldingsCard rows={summaryRows} currency={currency} onOpen={openSummary} />
         </aside>
       </div>
 

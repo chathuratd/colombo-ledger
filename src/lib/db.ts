@@ -32,6 +32,7 @@ import {
 } from './ledgerRows';
 import { createSeedData } from './seed';
 import { CONNECTION_ERROR, isConnectionError, requireSupabase } from './supabase';
+import { readTheme } from './theme';
 import { refuseWithoutCode } from './twoStep';
 
 export interface LedgerSnapshot extends LedgerData {
@@ -346,11 +347,10 @@ export function sortAccountsStable(accounts: Account[]): Account[] {
 }
 
 function toSnapshot(data: LedgerData, currency: CurrencyCode): LedgerSnapshot {
-  const theme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
   return {
     ...data,
     accounts: sortAccountsStable(data.accounts),
-    settings: { id: 'app', currency, theme, seeded: true },
+    settings: { id: 'app', currency, theme: readTheme(), seeded: true },
   };
 }
 

@@ -14,8 +14,8 @@ import {
   Wallet,
   type LucideIcon,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
-import type { AppRoute, ThemeMode } from '../types';
+import { useEffect, type ReactNode } from 'react';
+import type { AppRoute } from '../types';
 import { iconBtn } from './ui';
 
 interface NavItem {
@@ -35,6 +35,8 @@ const NAV_ITEMS: NavItem[] = [
   { route: 'settings', label: 'Settings', icon: Settings },
 ];
 
+const APP_NAME = 'Colombo Ledger';
+
 const navItem = (route: AppRoute) => NAV_ITEMS.find((item) => item.route === route)!;
 
 const TABS_BEFORE_ADD = [navItem('overview'), navItem('transactions')];
@@ -51,7 +53,7 @@ export function AppShell({
   title,
   onNavigate,
   onBack,
-  theme,
+  isDark,
   onToggleTheme,
   onAddEntry,
   onOpenVoice,
@@ -62,14 +64,23 @@ export function AppShell({
   title?: string;
   onNavigate: (route: AppRoute) => void;
   onBack: () => void;
-  theme: ThemeMode;
+  isDark: boolean;
   onToggleTheme: () => void;
   onAddEntry: () => void;
   onOpenVoice: () => void;
   children: ReactNode;
 }) {
   const isSecondary = SECONDARY_ROUTES.includes(route);
-  const ThemeIcon = theme === 'dark' ? Sun : Moon;
+  const pageName = title ?? (route === 'overview' ? APP_NAME : navItem(route).label);
+
+  // For the browser's tab, its history and screen readers.
+  useEffect(() => {
+    document.title = pageName === APP_NAME ? APP_NAME : `${pageName} · ${APP_NAME}`;
+    return () => {
+      document.title = APP_NAME;
+    };
+  }, [pageName]);
+  const ThemeIcon = isDark ? Sun : Moon;
 
   const renderTab = (item: NavItem) => {
     const active = route === item.route;
@@ -169,12 +180,12 @@ export function AppShell({
           <button
             type="button"
             onClick={onToggleTheme}
-            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            aria-label={`Switch to ${isDark ? 'light' : 'dark'} theme`}
             className={`${railItem} font-medium text-ink-muted hover:text-ink hover:bg-subtle`}
           >
             <ThemeIcon className="w-5 h-5 shrink-0" aria-hidden="true" />
             <span>
-              {theme === 'dark' ? 'Light' : 'Dark'}
+              {isDark ? 'Light' : 'Dark'}
               <span className="hidden lg:inline"> theme</span>
             </span>
           </button>
@@ -199,7 +210,7 @@ export function AppShell({
               aria-hidden={route !== 'overview'}
               className="font-display text-xl font-semibold tracking-tight text-ink truncate"
             >
-              {title ?? (route === 'overview' ? 'Colombo Ledger' : navItem(route).label)}
+              {pageName}
             </p>
           </div>
           <div className="flex items-center shrink-0">

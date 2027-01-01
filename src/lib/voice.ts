@@ -20,6 +20,7 @@ import { findInvestmentByName, type Holding } from './investments';
 import { accountDirection } from './ledger';
 import { lowBalanceText, type BalanceFor } from './lowBalance';
 import { minorToInputString, parseMoneyToMinor } from './money';
+import { findPersonByName } from './owed';
 import {
   fillTrade,
   formatUnitPrice,
@@ -388,11 +389,6 @@ export function normalizeVoiceItems(
 
 const nameOfBank = (institutions: Institution[], investment: Investment | undefined) =>
   institutions.find((i) => i.id === investment?.institutionId)?.name ?? '';
-
-export function findPersonByName(people: Person[], name: string): Person | undefined {
-  const wanted = name.trim().toLowerCase();
-  return people.find((p) => p.name.toLowerCase() === wanted);
-}
 
 function dayDistance(a: string, b: string): number {
   const [ay, am, ad] = a.split('-').map(Number);

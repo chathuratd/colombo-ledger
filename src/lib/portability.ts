@@ -181,6 +181,9 @@ export interface CsvUnknownCategory {
 
 const categoryKey = (kind: string, name: string) => `${kind}:${name.trim().toLowerCase()}`;
 
+/** Answers for categories a CSV names but the ledger doesn't have: this, a category id, or ''. */
+export const CREATE_CATEGORY = 'create';
+
 /** The unknown category this row needs an answer for, or null when it needs none. */
 export function csvCategoryKey(item: CsvImportCandidate): string | null {
   if ((item.type !== 'expense' && item.type !== 'income') || item.categoryId) return null;
@@ -706,7 +709,7 @@ export function parseAndValidateBackupJson(jsonText: string): BackupParseResult 
     return { ok: false, error: 'Backup contains invalid currency settings.' };
   }
 
-  const theme = settings.theme === 'dark' ? 'dark' : 'light';
+  const theme = settings.theme === 'dark' || settings.theme === 'light' ? settings.theme : 'auto';
 
   return {
     ok: true,

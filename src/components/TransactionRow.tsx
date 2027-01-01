@@ -1,5 +1,5 @@
 import { Repeat2, Trash2 } from 'lucide-react';
-import { useRef, useState, type TouchEvent } from 'react';
+import { memo, useRef, useState, type TouchEvent } from 'react';
 import { formatShortDate } from '../lib/dates';
 import { accountDirection } from '../lib/ledger';
 import { formatMinor } from '../lib/money';
@@ -27,7 +27,7 @@ const AXIS_LOCK_PX = 8;
  * Tap opens the entry (where it can also be repeated or deleted). On touch, swiping left reveals
  * Delete as a shortcut; with a mouse there are Repeat and Delete buttons.
  */
-export function TransactionRow({
+export const TransactionRow = memo(function TransactionRow({
   transaction,
   currency,
   accountMap,
@@ -223,4 +223,4 @@ export function TransactionRow({
       </div>
     </div>
   );
-}
+});

@@ -95,7 +95,7 @@
 @theme inline {
   --font-display: "Fraunces", Georgia, serif;
   --font-sans: "Plus Jakarta Sans", "Noto Sans Sinhala", system-ui, -apple-system, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-mono: ui-monospace, SFMono-Regular, monospace;
   --color-canvas: var(--bg-canvas);
   --color-sheet: var(--bg-sheet);
   --color-subtle: var(--bg-subtle);
@@ -197,7 +197,6 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 
 .tabular-amount {
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 

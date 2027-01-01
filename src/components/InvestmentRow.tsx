@@ -22,6 +22,7 @@ import { tradeLabels } from '../lib/investmentText';
 import { formatMinor } from '../lib/money';
 import { GainText, InvestmentBadge } from './InvestmentParts';
 import { RowActions, type RowAction } from './RowActions';
+import { NameAmount } from './ui';
 
 export interface InvestmentHandlers {
   onEditInvestment: (investment: Investment) => void;
@@ -124,16 +125,10 @@ export function InvestmentRow({
       >
         <InvestmentBadge kind={investment.kind} />
         <span className="min-w-0 flex-1 space-y-0.5">
-          <span className="flex flex-col sm:flex-row sm:items-baseline justify-between sm:gap-3">
-            <span className="text-[15px] font-semibold text-ink leading-snug break-words">
-              {investment.name}
-            </span>
-            {held && (
-              <span className="tabular-amount text-[15px] font-semibold text-ink shrink-0">
-                {formatMinor(holding.valueMinor, currency, { hideCurrency: true })}
-              </span>
-            )}
-          </span>
+          <NameAmount
+            name={investment.name}
+            amount={held ? formatMinor(holding.valueMinor, currency, { hideCurrency: true }) : undefined}
+          />
           {held && (!isDeposit || holding.gainMinor !== 0) && (
             <GainText gainMinor={holding.gainMinor} costMinor={holding.costMinor} currency={currency} />
           )}

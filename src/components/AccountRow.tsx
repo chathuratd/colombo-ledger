@@ -4,6 +4,7 @@ import { formatMinor } from '../lib/money';
 import { AccountBadge } from './AccountIcon';
 import { creditSummary, LimitBar } from './CreditDetailsSheet';
 import { RowActions, type RowAction } from './RowActions';
+import { NameAmount } from './ui';
 
 /** One account in a list, with what is in it and where it is kept. */
 export function AccountRow({
@@ -44,16 +45,11 @@ export function AccountRow({
       >
         <AccountBadge account={account} />
         <span className="min-w-0 flex-1">
-          <span className="flex flex-col sm:flex-row sm:items-baseline justify-between sm:gap-3">
-            <span className="text-[15px] font-semibold text-ink leading-snug">{account.name}</span>
-            <span
-              className={`tabular-amount text-[15px] font-semibold ${
-                balanceMinor < 0 ? 'text-expense' : 'text-ink'
-              }`}
-            >
-              {formatMinor(balanceMinor, currency, { hideCurrency: true })}
-            </span>
-          </span>
+          <NameAmount
+            name={account.name}
+            amount={formatMinor(balanceMinor, currency, { hideCurrency: true })}
+            tone={balanceMinor < 0 ? 'text-expense' : undefined}
+          />
           <span className="block text-[13px] text-ink-muted leading-snug mt-0.5">
             {[
               ACCOUNT_TYPE_LABELS[account.type],

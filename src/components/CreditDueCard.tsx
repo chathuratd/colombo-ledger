@@ -54,8 +54,8 @@ export function CreditDueCard({
                 {daysUntilDue !== 0 && ` · ${formatDateWithYear(dueDate)}`}
               </span>
               {amountMinor > 0 && (
-                <span className="block tabular-amount text-[13px] font-medium text-ink">
-                  {formatMinor(amountMinor, currency, { hideCurrency: true })}
+                <span className="block tabular-amount text-[13px] text-ink-muted">
+                  {formatMinor(amountMinor, currency)}
                 </span>
               )}
             </button>

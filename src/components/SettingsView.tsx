@@ -21,6 +21,7 @@ import {
   CURRENCIES,
   TRANSACTION_TYPE_LABELS,
   type Account,
+  type AppRoute,
   type Budget,
   type Category,
   type CategoryKind,
@@ -39,6 +40,7 @@ import { countAccounts } from '../lib/accountGroups';
 import { formatShortDate, toLocalIsoDate } from '../lib/dates';
 import { formatMinor } from '../lib/money';
 import {
+  CREATE_CATEGORY,
   listUnknownCategories,
   parseAndValidateBackupJson,
   parseTransactionsCsv,
@@ -69,8 +71,6 @@ import {
 } from './ui';
 
 const CSV_PREVIEW_ROWS = 8;
-/** Answers for categories a CSV names but the ledger doesn't have: this, a category id, or ''. */
-export const CREATE_CATEGORY = 'create';
 
 const KIND_OPTIONS = [
   { value: 'expense' as CategoryKind, label: 'Expense' },
@@ -425,8 +425,7 @@ export function SettingsView({
   transactionCountByCategory,
   onCurrencyChange,
   onThemeChange,
-  onManageAccounts,
-  onManageBanks,
+  onOpenPage,
   onAddCategory,
   onRenameCategory,
   onMergeCategory,
@@ -454,8 +453,7 @@ export function SettingsView({
   transactionCountByCategory: Record<string, number>;
   onCurrencyChange: (code: CurrencyCode) => void;
   onThemeChange: (mode: ThemeMode) => void;
-  onManageAccounts: () => void;
-  onManageBanks: () => void;
+  onOpenPage: (route: AppRoute) => void;
   onAddCategory: (name: string, kind: CategoryKind) => Promise<boolean>;
   onRenameCategory: (id: string, name: string) => Promise<boolean>;
   onMergeCategory: (fromId: string, intoId: string) => Promise<boolean>;
@@ -641,13 +639,13 @@ export function SettingsView({
           icon={Wallet}
           title="Accounts and cards"
           description={countAccounts(accounts.filter((a) => !a.archived)).join(', ') || 'None yet'}
-          onClick={onManageAccounts}
+          onClick={() => onOpenPage('accounts')}
         />
         <SettingsRow
           icon={Landmark}
           title="Banks and companies"
           description={institutions.length === 0 ? 'None added yet' : `${institutions.length} added`}
-          onClick={onManageBanks}
+          onClick={() => onOpenPage('institutions')}
         />
       </section>
 
@@ -672,12 +670,17 @@ export function SettingsView({
           <Segmented
             label="Appearance"
             options={[
+              { value: 'auto' as ThemeMode, label: 'Automatic' },
               { value: 'light' as ThemeMode, label: 'Light', icon: Sun },
               { value: 'dark' as ThemeMode, label: 'Dark', icon: Moon },
             ]}
             value={theme}
             onChange={onThemeChange}
+            fitLabels
           />
+          <p className="text-[13px] text-ink-muted leading-snug">
+            Automatic follows this device’s own light or dark setting.
+          </p>
         </div>
       </section>
 

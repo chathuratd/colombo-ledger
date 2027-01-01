@@ -43,6 +43,7 @@ import { formatMinor } from '../lib/money';
 import { describeOwedEntry } from '../lib/owedText';
 import { requireSupabase } from '../lib/supabase';
 import { formatUnitPrice, formatUnits } from '../lib/units';
+import { useUnloadWarning } from '../lib/useUnloadWarning';
 import {
   applyInvestmentEdit,
   blobToBase64,
@@ -798,6 +799,12 @@ export function VoiceEntrySheet({
 
   const currencyMeta = CURRENCIES[currency];
   const isRecording = micState === 'recording';
+  // Also while the sheet is closed, because the note is still here when it opens again.
+  useUnloadWarning(
+    isRecording ||
+      pendingDrafts.length > 0 ||
+      (phase === 'capture' && (recordedAudio !== null || typedText.trim() !== '')),
+  );
 
   const toggleEditing = (id: string) => {
     setActiveDraftId(id);

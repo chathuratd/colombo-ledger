@@ -53,8 +53,9 @@ import {
   btnSoft,
   card,
   MonthSwitcher,
-  PageHeading,
+  NameAmount,
   pageClass,
+  PageHeading,
   ProgressBar,
   SectionBar,
   Segmented,
@@ -507,18 +508,15 @@ export function PlanView({
                       >
                         <EntryIcon type={rule.type} categoryName={categoryName} />
                         <span className="min-w-0 flex-1">
-                          <span className="flex flex-col sm:flex-row sm:items-baseline justify-between sm:gap-3">
-                            <span className="text-[15px] font-semibold text-ink leading-snug">
-                              {rule.title}
-                            </span>
-                            <span className={`tabular-amount text-[15px] font-semibold ${amountTone}`}>
-                              {formatMinor(
-                                rule.type === 'expense' ? -rule.amountMinor : rule.amountMinor,
-                                currency,
-                                { showSign: rule.type === 'income', hideCurrency: true },
-                              )}
-                            </span>
-                          </span>
+                          <NameAmount
+                            name={rule.title}
+                            amount={formatMinor(
+                              rule.type === 'expense' ? -rule.amountMinor : rule.amountMinor,
+                              currency,
+                              { showSign: rule.type === 'income', hideCurrency: true },
+                            )}
+                            tone={amountTone}
+                          />
                           <span className="block text-[13px] text-ink-muted leading-snug mt-0.5">
                             {FREQUENCY_LABELS[rule.frequency]} · {categoryName} ·{' '}
                             {accountMap[rule.accountId]?.name ?? 'Deleted account'}

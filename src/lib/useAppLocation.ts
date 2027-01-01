@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { parseHash, toHash, type AppLocation } from './navigation';
+import type { TransactionFilters } from '../types';
+import { DEFAULT_FILTERS } from './filters';
+import { parseHash, parseStartAction, toHash, type AppLocation } from './navigation';
 
 interface HistoryState {
   scrollY?: number;
@@ -7,25 +9,49 @@ interface HistoryState {
   depth?: number;
 }
 
+/** Browsers refuse an address that changes with every letter typed. */
+const FILTERS_TO_ADDRESS_MS = 300;
+
+const hasOpenSheet = () => document.querySelector('dialog[open]') !== null;
+
 function readHistoryState(): HistoryState {
   return (window.history.state as HistoryState | null) ?? {};
 }
 
 /**
- * Keeps the current page in the URL hash so the phone's back button, reloads and shared
- * links work. New pages open at the top; going back restores the earlier scroll position.
+ * Keeps the current page, and what History is filtered by, in the URL hash so the phone's back button,
+ * reloads and shared links work. New pages open at the top; going back restores the earlier scroll
+ * position.
  */
 export function useAppLocation() {
   const [location, setLocation] = useState<AppLocation>(() => parseHash(window.location.hash));
   const locationRef = useRef(location);
   locationRef.current = location;
   const pendingScrollRef = useRef<number | null>(null);
+  const filtersTimerRef = useRef<number | undefined>(undefined);
+  /** What was asked for from the app's icon and hasn't been opened yet. */
+  const [startAction, setStartAction] = useState(() => parseStartAction(window.location.hash));
 
   useEffect(() => {
     const previousRestoration = window.history.scrollRestoration;
     window.history.scrollRestoration = 'manual';
+    if (parseStartAction(window.location.hash)) {
+      // So a reload doesn't open the form again.
+      window.history.replaceState(window.history.state, '', toHash(locationRef.current));
+    }
 
     const onPopState = () => {
+      const action = parseStartAction(window.location.hash);
+      if (action) {
+        // A shortcut used while the app was open. The form opens over whatever page this is.
+        window.history.replaceState(
+          { scrollY: window.scrollY, depth: 1 } satisfies HistoryState,
+          '',
+          toHash(locationRef.current),
+        );
+        if (!hasOpenSheet()) setStartAction(action);
+        return;
+      }
       const openSheets = document.querySelectorAll('dialog[open]:not([data-closing])');
       const topSheet = openSheets[openSheets.length - 1];
       if (topSheet) {
@@ -40,12 +66,17 @@ export function useAppLocation() {
         return;
       }
       pendingScrollRef.current = readHistoryState().scrollY ?? 0;
-      setLocation(parseHash(window.location.hash));
+      const next = parseHash(window.location.hash);
+      // Only History's own address says what it is filtered by. Elsewhere it stays as it was.
+      setLocation(
+        next.route === 'transactions' ? next : { ...next, filters: locationRef.current.filters },
+      );
     };
 
     window.addEventListener('popstate', onPopState);
     return () => {
       window.removeEventListener('popstate', onPopState);
+      window.clearTimeout(filtersTimerRef.current);
       window.history.scrollRestoration = previousRestoration;
     };
   }, []);
@@ -86,11 +117,35 @@ export function useAppLocation() {
     setLocation(next);
   }, []);
 
+  const setFilters = useCallback(
+    (change: TransactionFilters | ((previous: TransactionFilters) => TransactionFilters)) => {
+      const previous = locationRef.current.filters ?? DEFAULT_FILTERS;
+      const filters = typeof change === 'function' ? change(previous) : change;
+      locationRef.current = { ...locationRef.current, filters };
+      setLocation(locationRef.current);
+      window.clearTimeout(filtersTimerRef.current);
+      filtersTimerRef.current = window.setTimeout(() => {
+        window.history.replaceState(window.history.state, '', toHash(locationRef.current));
+      }, FILTERS_TO_ADDRESS_MS);
+    },
+    [],
+  );
+
+  const clearStartAction = useCallback(() => setStartAction(undefined), []);
+
   const goBack = useCallback(() => {
     if ((readHistoryState().depth ?? 0) > 0) window.history.back();
     else if (locationRef.current.institutionId) navigate({ route: 'institutions' });
     else navigate({ route: 'overview' });
   }, [navigate]);
 
-  return { location, navigate, goBack };
+  return {
+    location,
+    navigate,
+    goBack,
+    filters: location.filters ?? DEFAULT_FILTERS,
+    setFilters,
+    startAction,
+    clearStartAction,
+  };
 }

@@ -59,6 +59,35 @@ export function SectionBar({ id, title, action }: { id: string; title: string; a
   );
 }
 
+/* ---------- Name and amount ---------- */
+
+/**
+ * The first line of a list item: its name, and its amount at the right edge. The name wraps between
+ * words to make room. Only when its longest word doesn't fit does the amount take the next line.
+ */
+export function NameAmount({
+  name,
+  amount,
+  tone = 'text-ink',
+}: {
+  name: string;
+  amount?: string;
+  tone?: string;
+}) {
+  return (
+    <span className="flex flex-wrap items-baseline justify-between gap-x-3">
+      <span className="flex-1 max-w-full text-[15px] font-semibold text-ink leading-snug break-words">
+        {name}
+      </span>
+      {amount !== undefined && (
+        <span className={`ml-auto tabular-amount text-[15px] font-semibold whitespace-nowrap ${tone}`}>
+          {amount}
+        </span>
+      )}
+    </span>
+  );
+}
+
 /* ---------- Segmented control ---------- */
 
 export function Segmented<T extends string | number>({

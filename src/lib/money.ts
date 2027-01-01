@@ -89,6 +89,21 @@ export function minorToInputString(minor: number, currency: CurrencyCode): strin
   return `${sign}${whole}.${frac}`;
 }
 
+/** Making a formatter takes far longer than using one, and a long list needs hundreds. */
+const numberFormats = new Map<number, Intl.NumberFormat>();
+
+function numberFormat(fractionDigits: number): Intl.NumberFormat {
+  let format = numberFormats.get(fractionDigits);
+  if (!format) {
+    format = new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: fractionDigits,
+      maximumFractionDigits: fractionDigits,
+    });
+    numberFormats.set(fractionDigits, format);
+  }
+  return format;
+}
+
 /**
  * Formats integer minor units with grouping separators and currency code/symbol.
  */
@@ -117,10 +132,7 @@ export function formatMinor(
   const hasFraction = meta.decimals > 0 && abs % factor !== 0;
   const fractionDigits = omitDecimalsIfWhole && !hasFraction ? 0 : meta.decimals;
 
-  const numberText = new Intl.NumberFormat('en-US', {
-    minimumFractionDigits: fractionDigits,
-    maximumFractionDigits: fractionDigits,
-  }).format(majorValue);
+  const numberText = numberFormat(fractionDigits).format(majorValue);
 
   const prefix = hideCurrency ? '' : compactSymbol ? `${meta.symbol} ` : `${meta.code} `;
   if (isNegative) {

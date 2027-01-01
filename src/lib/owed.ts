@@ -19,6 +19,11 @@ export interface OwedSummary {
   youOweMinor: number;
 }
 
+export function findPersonByName(people: Person[], name: string): Person | undefined {
+  const wanted = name.trim().toLowerCase();
+  return people.find((p) => p.name.toLowerCase() === wanted);
+}
+
 /**
  * Money you give adds to what they owe you, and money you get takes away from it. Lending and
  * paying back are the same two movements, so one balance per person says it all.
